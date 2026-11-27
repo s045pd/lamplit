@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The render kit every room is drawn with: the renderer, the post chain
 // (multisampled scene, bloom on the lamps, one finishing pass that tone maps,
 // encodes and adds the vignette and grain), the environment helper rooms use
@@ -83,6 +83,37 @@ export function pickPixelRatio(quality, width, height, soft = false) {
   return Math.max(0.6, Math.min(dpr, cap, fit));
 }
 
+// True unless a channel is NaN or infinite. Tested on the exponent bits,
+// which a fast-math GPU compiler cannot fold away the way it can isnan().
+const FINITE = /* glsl */ `
+  bool finite4(vec4 c) {
+    uvec4 e = floatBitsToUint(c) & 0x7f800000u;
+    return all(notEqual(e, uvec4(0x7f800000u)));
+  }
+`;
+
+// The glow's bright pass. A NaN or infinite pixel in the scene (a GPU's
+// pow() of a number a hair below zero, say) would run through every blur
+// level and come out as a black block over much of the screen, so the glow
+// leaves such a pixel out. Otherwise three's LuminosityHighPassShader.
+const SAFE_HIGH_PASS = /* glsl */ `
+  uniform sampler2D tDiffuse;
+  uniform vec3 defaultColor;
+  uniform float defaultOpacity;
+  uniform float luminosityThreshold;
+  uniform float smoothWidth;
+  varying vec2 vUv;
+  ${FINITE}
+  void main() {
+    vec4 texel = texture2D(tDiffuse, vUv);
+    if (!finite4(texel)) texel = vec4(0.0);
+    float v = luminance(texel.xyz);
+    vec4 outputColor = vec4(defaultColor.rgb, defaultOpacity);
+    float alpha = smoothstep(luminosityThreshold, luminosityThreshold + smoothWidth, v);
+    gl_FragColor = mix(outputColor, texel, alpha);
+  }
+`;
+
 // Tone map, encode, then work in display values: a vignette the room asks
 // for, grain that changes every frame of the clock, and a little warmth.
 const FinishShader = {
@@ -103,6 +134,7 @@ const FinishShader = {
     uniform float uVignette, uGrain, uWarmth, uTime;
     uniform vec2 uRes;
     varying vec2 vUv;
+    ${FINITE}
     float hash(vec2 p) {
       p = fract(p * vec2(443.897, 441.423));
       p += dot(p, p.yx + 19.19);
@@ -110,6 +142,7 @@ const FinishShader = {
     }
     void main() {
       vec4 c = texture2D(tDiffuse, vUv);
+      if (!finite4(c)) c = vec4(0.0, 0.0, 0.0, 1.0);
       // warmth in linear light: a nudge of red up and blue down (or back)
       c.rgb *= vec3(1.0 + 0.045 * uWarmth, 1.0 + 0.008 * uWarmth, 1.0 - 0.06 * uWarmth);
       gl_FragColor = vec4(c.rgb, 1.0);
@@ -137,6 +170,7 @@ export function createPost(renderer, quality, soft = false) {
   const composer = new EffectComposer(renderer, target);
   const scenePass = new RenderPass(new THREE.Scene(), new THREE.PerspectiveCamera());
   const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.55, 0.9);
+  bloom.materialHighPassFilter.fragmentShader = SAFE_HIGH_PASS;
   if (quality === "low") {
     // half the bloom chain's resolution on phones: the glow is soft anyway
     const size = bloom.setSize.bind(bloom);

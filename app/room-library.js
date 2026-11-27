@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Reading Room: a vaulted library hall after dark. Rain runs down tall
 // arched windows in front of a painted night city, green banker's lamps glow
 // along three long oak tables, and thousands of book spines climb towards a
@@ -1164,7 +1164,9 @@ function shaftMaterial(fog, colour, dir) {
       varying vec3 vWorld;
       void main() {
         vec3 p = position + uDir * aBeam.x * uLen;
-        vec3 side = normalize(cross(uDir, p - cameraPosition));
+        // no normalize() of a zero vector (NaN) when the eye is on the beam's axis
+        vec3 across = cross(uDir, p - cameraPosition);
+        vec3 side = across * inversesqrt(max(dot(across, across), 1e-12));
         p += side * aBeam.y * uHalf * (1.0 + 0.6 * aBeam.x);
         vShaft = vec2(aBeam.x, aBeam.y);
         vWorld = p;
@@ -1178,7 +1180,11 @@ function shaftMaterial(fog, colour, dir) {
       varying vec3 vWorld;
       ${FOG}
       void main() {
-        float s = vShaft.x;
+        // Multisampling shades a pixel the quad only partly covers at the
+        // pixel's centre, past the far edge, where s runs over 1. pow() of
+        // the negative 1 - s is NaN on Apple GPUs, and the glow then spread
+        // that one pixel into a black block over most of the screen.
+        float s = clamp(vShaft.x, 0.0, 1.0);
         float across = exp(-vShaft.y * vShaft.y * 2.6);
         float k = uK * pow(1.0 - s, 1.8) * smoothstep(0.0, 0.2, s) * across;
         float breath = 0.85 + 0.15 * sin(uTime * 0.21 + vWorld.x * 0.3);

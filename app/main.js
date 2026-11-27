@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit: boot, the frame loop and the visit. It loads a room and the people
 // in it (simulated on the sample build, real on a live host), runs the camera,
 // the focus timer, the sound and the overlays (ui.js), and a seat in VR.

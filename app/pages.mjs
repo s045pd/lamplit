@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit's timer pages: simple, working timers ("25 minute timer", Pomodoro,
 // study timer...) that the room server publishes for search. Each page is a
 // real timer first, with honest notes on how to use it, and ends with a way

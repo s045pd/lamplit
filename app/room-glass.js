@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Glasshouse: a café in an old iron-and-glass conservatory on a rainy
 // morning. Rain runs down the curved roof, beads sit and slide on the side
 // panes, soft daylight falls on marble tables, bentwood chairs and a crowd of
@@ -736,7 +736,7 @@ function glassMaterial(out, box, fog, nLamps, hq) {
     if (roof) c *= 1.0 - 0.22 * trail * lens;
     // the room and the lamps reflected, more at grazing angles
     vec3 Nd = normalize(N + bend * 0.7);
-    float fres = 0.04 + 0.96 * pow(1.0 - abs(dot(V, Nd)), 5.0);
+    float fres = 0.04 + 0.96 * pow(max(1.0 - abs(dot(V, Nd)), 0.0), 5.0);
     vec3 Rf = reflect(V, Nd);
     vec3 room = mix(vec3(0.045, 0.05, 0.04), vec3(0.2, 0.21, 0.2), smoothstep(-0.3, 0.7, Rf.y));
     float glint = 0.0;
@@ -919,7 +919,7 @@ function smallGlassMaterial(sun) {
     vec3 V = normalize(vWorld - cameraPosition);
     vec3 N = normalize(vN);
     if (dot(N, V) > 0.0) N = -N;
-    float c = abs(dot(V, N));
+    float c = min(abs(dot(V, N)), 1.0); // rounding can pass 1, and pow() of a negative is NaN
     float fres = 0.04 + 0.96 * pow(1.0 - c, 5.0);
     vec3 R = reflect(V, N);
     vec3 env = mix(vec3(0.1, 0.1, 0.09), vec3(1.3, 1.4, 1.45), smoothstep(-0.1, 0.7, R.y));

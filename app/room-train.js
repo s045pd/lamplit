@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Night Train: a lounge car crossing moonlit snow. Walnut and burl
 // panelling with brass inlay, plum velvet armchairs, white linen under
 // pleated silk lamps, a little bar at the far end, and through big windows on
@@ -676,7 +676,7 @@ vec3 skyCol(vec3 d, float side, float pixA) {
     float x = a * 3.2 + uT * 0.004;
     float base = 0.09 + 0.035 * nl(vec2(x * 1.3, 3.0));
     float v = el - base;
-    float curtain = pow(0.5 + 0.5 * sin(x * 9.0 + 3.0 * nl(vec2(x * 2.0, uT * 0.02)) + uT * 0.05), 3.0) * (0.4 + 0.6 * nl(vec2(x * 4.0, uT * 0.03)));
+    float curtain = pow(max(0.5 + 0.5 * sin(x * 9.0 + 3.0 * nl(vec2(x * 2.0, uT * 0.02)) + uT * 0.05), 0.0), 3.0) * (0.4 + 0.6 * nl(vec2(x * 4.0, uT * 0.03)));
     float k = curtain * smoothstep(-0.006, 0.012, v) * exp(-max(v, 0.0) * 9.0);
     c += mix(vec3(0.02, 0.16, 0.085), vec3(0.06, 0.02, 0.1), smoothstep(0.0, 0.22, v)) * k * 0.55;
   }
@@ -734,7 +734,7 @@ vec3 ground(vec3 g, float side, float t, float pixA) {
   float fw = t * pixA;
   float sn = 0.52 * N2(l / 16.0, c16, 3.0) + 0.3 * N2(l / 4.0, c4, 5.0) + 0.18 * mix(N2(l / 1.1, c4, 7.0), 0.5, smoothstep(0.15, 0.7, fw));
   float ridge = 1.0 - abs(2.0 * N2(l / 2.5, c4, 9.0) - 1.0);
-  float lit = 0.6 + 1.3 * (sn - 0.5) + 0.3 * pow(ridge, 6.0) * (1.0 - smoothstep(0.3, 1.5, fw)) + 0.6 * pow(max(dot(normalize(g - cameraPosition), uMoon), 0.0), 8.0);
+  float lit = 0.6 + 1.3 * (sn - 0.5) + 0.3 * pow(max(ridge, 0.0), 6.0) * (1.0 - smoothstep(0.3, 1.5, fw)) + 0.6 * pow(max(dot(normalize(g - cameraPosition), uMoon), 0.0), 8.0);
   float sh = 1.0;
   if (side < 0.0) {
     float mL = -uMoon.x;
@@ -819,7 +819,7 @@ void main() {
 
   // the car's own lamps, faintly, in the glass
   float cosI = max(abs(d.x), 0.02);
-  float F = 0.045 + 0.955 * pow(1.0 - cosI, 5.0);
+  float F = 0.045 + 0.955 * pow(max(1.0 - cosI, 0.0), 5.0);
   vec3 refl = vec3(0.05, 0.03, 0.017) * smoothstep(0.4, 1.6, p.y);
   float gx = side * ${GX.toFixed(3)};
   for (int i = 0; i < NREF; i++) {
