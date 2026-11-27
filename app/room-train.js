@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Night Train: a lounge car crossing moonlit snow. Walnut and burl
 // panelling with brass inlay, plum velvet armchairs, white linen under
 // pleated silk lamps, a little bar at the far end, and through big windows on
@@ -78,6 +78,8 @@ const mix = (a, b, t) => a + (b - a) * t;
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const MOON = V3(-0.513, 0.087, -0.854).normalize(); // the painted moon: 31 deg left of ahead, 5 deg up
 const MOON_LIGHT = V3(-0.66, 0.7, -0.27).normalize(); // where the moonlight in the car comes from
+/** `v` turned about the vertical by `a` (the line curving to the right swings everything outside to the left). */
+const swing = (out, v, a) => out.set(v.x * Math.cos(a) + v.z * Math.sin(a), v.y, v.z * Math.cos(a) - v.x * Math.sin(a));
 
 /** A transform from position, Euler angles (YXZ order) and scale. */
 function M(x = 0, y = 0, z = 0, ry = 0, rx = 0, rz = 0, sx = 1, sy = 1, sz = 1) {
@@ -512,6 +514,7 @@ function glassMaterial(fog, hq, nRef) {
       uT: { value: 0 },
       uFall: { value: 0 },
       uDetail: { value: 1 },
+      uCurve: { value: 0 },
       uOff: { value: LATTICE.map(() => new THREE.Vector2()) },
       uMoon: { value: MOON.clone() },
       uRef: { value: Array.from({ length: nRef }, () => new THREE.Vector4()) },
@@ -534,7 +537,7 @@ void main() {
 }
   `,
     fragmentShader: /* glsl */ `
-uniform float uT, uFall, uDetail;
+uniform float uT, uFall, uDetail, uCurve;
 uniform vec2 uOff[9];
 uniform vec3 uMoon;
 uniform vec4 uRef[NREF];
@@ -592,6 +595,7 @@ vec4 pines(float s, float h, float fw, int i, float side) {
   vec2 c = cellAt(s, size, 2 + i);
   float forest = smoothstep(0.4, 0.56, F1(cellAt(s, 90.0, 8), 5.0 + k0, 2));
   float best = 0.0;
+  float mb = (i == 0 ? 0.16 : i == 1 ? 0.06 : 0.0) * uDetail;
   vec3 col = vec3(0.0);
   for (int j = -1; j <= 1; j++) {
     float id = c.x + float(j);
@@ -601,19 +605,28 @@ vec4 pines(float s, float h, float fw, int i, float side) {
     float u = h / H;
     if (u < -0.05 || u > 1.0) continue;
     // tiers of drooping boughs, each a little wider or narrower, with ragged tips
-    float tu = u * (5.0 + 4.0 * H1(id, k0 + 3.0)) + H1(id, k0 + 4.0);
+    // the boughs droop away from the trunk, so every tier is a shallow chevron
+    float tu = u * (8.0 + 6.0 * H1(id, k0 + 3.0)) + H1(id, k0 + 4.0) + 2.2 * abs(dx) / H;
     float tier = fract(tu);
-    float w = H * 0.21 * (1.0 - u) * (0.8 + 0.4 * H1(id * 16.0 + floor(tu), k0 + 5.0)) * (0.42 + 0.58 * pow(1.0 - tier, 0.75));
-    w *= 0.82 + 0.36 * nl(vec2(dx * 2.3 + id * 3.1, h * 1.9));
+    float w = H * 0.2 * (1.0 - u) * (0.8 + 0.4 * H1(id * 16.0 + floor(tu), k0 + 5.0)) * (0.56 + 0.44 * pow(1.0 - tier, 0.75));
+    float fine = nl(vec2(dx * 5.0 + id * 9.1, h * 6.5));
+    w *= 0.89 + 0.15 * sin(h * 2.1 + id * 3.1) + 0.26 * fine;
     w = max(w, H * 0.016 * step(u, 0.14));
     float e = w - abs(dx);
-    float cov = smoothstep(-fw, fw, e) * smoothstep(1.0, 0.97, u);
+    // the near stands go by fast enough to soften along the line
+    float fb = fw + mb;
+    float cov = smoothstep(-fb, fb, e) * smoothstep(1.0, 0.97, u);
     if (cov <= best) continue;
     best = cov;
-    float snow = smoothstep(0.45, 0.06, tier) * (0.3 + 0.7 * smoothstep(0.15, 0.85, abs(dx) / max(w, 0.001))) * step(0.15, u);
-    float rim = smoothstep(min(0.14, fw * 1.5) + 0.03, 0.0, e) / (1.0 + fw * 4.0);
-    if (side > 0.0) col = mix(vec3(0.005, 0.01, 0.009), MOONC * 0.12, snow) + MOONC * 0.02 * rim;
-    else col = mix(vec3(0.003, 0.005, 0.006), MOONC * 0.03, snow) + MOONC * 0.18 * rim * (0.35 + 0.65 * u);
+    float xn = clamp(dx / max(w, 0.02), -1.0, 1.0);
+    // snow loads the top of every bough in clumps; the gap under the bough above stays dark
+    float clump = nl(vec2(dx * 1.7 + id * 5.3, h * 2.3 + id * 1.7));
+    float snow = smoothstep(0.8, 0.35, tier + 0.8 * (clump - 0.5) + 0.5 * (fine - 0.5)) * step(0.1, u) * (0.5 + 0.5 * smoothstep(0.0, 0.7, abs(xn)));
+    float toMoon = 0.5 - 0.5 * xn; // the moon is ahead, so the leading side of every tree takes it
+    float rim = smoothstep(min(0.14, fb * 1.5) + 0.03, 0.0, e) / (1.0 + fb * 4.0);
+    vec3 needles = vec3(0.004, 0.008, 0.007) * (0.5 + fine);
+    if (side > 0.0) col = mix(needles, MOONC * (0.022 + 0.075 * toMoon) * (0.55 + 0.45 * (1.0 - tier)) * (0.7 + 0.6 * fine), snow) + MOONC * 0.02 * rim;
+    else col = mix(needles * 0.7, MOONC * 0.028 * (0.6 + 0.8 * fine), snow) + MOONC * 0.2 * rim * (0.35 + 0.65 * u) * (0.35 + 0.65 * toMoon);
   }
   return vec4(col, best);
 }
@@ -658,7 +671,7 @@ vec3 skyCol(vec3 d, float side, float pixA) {
   float g = max(cm, 0.0);
   c += vec3(0.13, 0.17, 0.27) * (0.3 * pow(g, 120.0) + 0.12 * pow(g, 10.0) + 0.04 * g * g);
   // stars, thinning near the horizon and the moon
-  float az = atan(d.x, -d.z);
+  float az = atan(d.x, -d.z) + uCurve;
   vec2 sp = vec2(az, asin(clamp(el, -1.0, 1.0))) * 110.0;
   vec2 ci = floor(sp);
   float hs = hl(ci + 17.0);
@@ -747,6 +760,18 @@ vec3 ground(vec3 g, float side, float t, float pixA) {
     sh = smoothstep(4.0, 5.2, rise);
   }
   vec3 col = MOONC * 0.075 * lit * mix(0.15, 1.0, sh) + vec3(0.005, 0.009, 0.022) * (0.8 + 0.4 * sn);
+  // now and then a frozen lake between the second and third stands: black ice, wind-swept, the moon's path on it
+  if (side < 0.0 && l > 34.0 && l < 68.0) {
+    float lk = F1(cellAt(g.z, 90.0, 8), 91.0, 2) - 0.57 - 0.0004 * (l - 51.0) * (l - 51.0) + 0.08 * (sn - 0.5);
+    if (lk > 0.0) {
+      vec3 r = normalize(g - cameraPosition);
+      float gl = max(dot(vec3(r.x, -r.y, r.z), uMoon), 0.0);
+      float streak = N2(l / 3.0, c16, 15.0);
+      vec3 ice = vec3(0.004, 0.007, 0.016) + MOONC * (0.012 + 0.05 * smoothstep(0.55, 0.8, streak)) * mix(0.3, 1.0, sh);
+      ice += vec3(0.75, 0.82, 1.0) * (0.42 * pow(gl, 220.0) + 0.07 * pow(gl, 14.0)) * (0.45 + 0.55 * streak);
+      col = mix(col, ice, smoothstep(0.0, 0.02, lk));
+    }
+  }
   float band = smoothstep(3.0, 4.6, l) * smoothstep(13.0, 6.0, l) * (0.5 + 0.5 * cos(6.2832 * (g.z - 1.45) / 2.9));
   col += WARM * 0.05 * band * (side > 0.0 ? 1.0 : 0.5);
   return mix(col, HAZE, 1.0 - exp(-t / 650.0));
@@ -829,8 +854,16 @@ void main() {
     float ed = dot(e, d);
     if (ed <= 0.0) continue;
     vec3 off = e - d * ed;
-    float rad = i < 9 ? 0.085 : i < 15 ? 0.13 : 0.05;
-    refl += vec3(1.0, 0.64, 0.34) * r.w * exp(-dot(off, off) / (rad * rad));
+    if (i < 9) {
+      // a table lamp: the shade's own outline with its pleats, brighter towards its hem, in a soft halo
+      float ox = length(off.xz);
+      float wS = 0.104 - 0.284 * off.y;
+      float m = smoothstep(wS + 0.016, wS - 0.016, ox) * smoothstep(0.104, 0.07, abs(off.y + 0.014));
+      refl += vec3(1.0, 0.52, 0.2) * r.w * (m * (1.5 - 6.0 * off.y) * (1.0 - 0.45 * ox / max(wS, 0.05)) * (0.84 + 0.16 * cos(ox * 300.0)) + 0.3 * exp(-dot(off, off) / 0.04));
+    } else {
+      float rad = i < 15 ? 0.13 : 0.05;
+      refl += vec3(1.0, 0.64, 0.34) * r.w * exp(-dot(off, off) / (rad * rad));
+    }
   }
   col = col * (1.0 - F) + refl * F;
 
@@ -1017,15 +1050,32 @@ void main() {
   });
 }
 
-/** Steam from the cup on the bar: soft wisps on a quad that turns to the camera. */
+/** Quads for the steam: one per source [x, y, z, width, height], each with its foot (aC) and a seed. */
+function steamGeometry(list) {
+  const parts = list.map(([x, y, z, w, h], i) => {
+    const g = new THREE.PlaneGeometry(w, h).translate(0, h / 2, 0).toNonIndexed();
+    g.deleteAttribute("normal");
+    const n = g.attributes.position.count;
+    const c = new Float32Array(n * 4);
+    for (let k = 0; k < n; k++) c.set([x, y, z, i * 3.7], k * 4);
+    g.setAttribute("aC", new THREE.BufferAttribute(c, 4));
+    return g;
+  });
+  return mergeGeometries(parts);
+}
+
+/** Steam from the samovar, the tea glasses and the cup on the bar: soft wisps on quads that turn to the camera. */
 function steamMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: { uT: { value: 0 } },
     vertexShader: /* glsl */ `
+attribute vec4 aC;
 varying vec2 vUv;
+varying float vSeed;
 void main() {
   vUv = uv;
-  vec3 c = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+  vSeed = aC.w;
+  vec3 c = (modelMatrix * vec4(aC.xyz, 1.0)).xyz;
   vec3 to = cameraPosition - c;
   to.y = 0.0;
   to = normalize(to + vec3(1e-4, 0.0, 0.0));
@@ -1036,13 +1086,14 @@ void main() {
     fragmentShader: /* glsl */ `
 uniform float uT;
 varying vec2 vUv;
+varying float vSeed;
 float h1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
 float n1(float x) { float i = floor(x); float f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(h1(i), h1(i + 1.0), f); }
 void main() {
   float y = vUv.y;
   float k = 0.0;
   for (int i = 0; i < 3; i++) {
-    float fi = float(i);
+    float fi = float(i) + vSeed;
     float x = vUv.x - 0.5 + 0.22 * (n1(y * 3.0 - uT * 0.8 + fi * 7.0) - 0.5) * y * 2.0 + 0.05 * sin(y * 8.0 - uT * 1.7 + fi * 2.0);
     float w = 0.03 + 0.1 * y;
     k += exp(-x * x / (w * w)) * (0.4 + 0.6 * n1(y * 4.0 - uT * 1.3 + fi * 13.0));
@@ -1346,6 +1397,7 @@ function buildRacks(bins, rng) {
       bins.brass.cyl(0.022, 0.022, 0.012, 10, M(x(0.006), 1.86, z, 0, 0, Math.PI / 2));
     }
     // luggage
+    let cases = side < 0 ? 0 : 1;
     let z = -8.5;
     while (z < 8.4) {
       const kind = rng();
@@ -1364,6 +1416,9 @@ function buildRacks(bins, rng) {
         bins.leather.rbox(dep, h, len, 0.02, m, tint);
         for (const s of [-0.27, 0.27]) bins.leather.box(dep + 0.008, h + 0.008, 0.028, mul(m, M(0, 0, s * len)), tint.map((c) => c * 0.45));
         for (const s of [-0.2, 0.2]) bins.brass.box(0.012, 0.022, 0.035, mul(m, M(-side * (dep / 2 + 0.004), h * 0.15, s * len)));
+        // a leather handle on the side that faces the aisle, and on every other case a tag on a string
+        bins.leather.add(new THREE.TorusGeometry(0.045, 0.006, 5, 10, Math.PI), mul(m, M(-side * (dep / 2 + 0.008), h * 0.2, 0, Math.PI / 2, 0, Math.PI)), "auto", tint.map((c) => c * 0.4));
+        if (cases++ % 2 === 0) bins.paper.add(sheetGeo(new THREE.PlaneGeometry(0.06, 0.06), SHEET[cases % 4 === 1 ? "tagA" : "tagB"]), mul(m, M(-side * (dep / 2 + 0.006), h * 0.2 - 0.05, 0.06, -side * Math.PI / 2, 0, 0.12)), "keep", 0.85);
         z += len + 0.04;
       } else {
         const r = 0.13 + rng() * 0.04;
@@ -1645,8 +1700,8 @@ function buildBar(bins, glows, rng) {
   bins.trim.box(2 * W, 0.95, L + BAR.case, M(0, 0.475, bz), 0.85);
   for (let k = 0; k < 4; k++) panel(bins, 0.5, 0.6, M(-1.05 + k * 0.7, 0.5, BAR.case + 0.006));
   bins.marble.add(new THREE.BoxGeometry(2 * W, 0.035, L + BAR.case + 0.04), M(0, 0.967, bz));
-  const mirror = new THREE.PlaneGeometry(2.5, 1.1);
-  mirror.translate(0, 1.57, -L + 0.03);
+  // the mirror behind the shelves: dark silvered glass, in the brass mesh under a tint (one draw call fewer)
+  bins.brass.add(new THREE.PlaneGeometry(2.5, 1.1), M(0, 1.57, -L + 0.03), "auto", [0.072, 0.094, 0.23]);
   for (const x of [-1.32, 1.32]) bins.trim.box(0.12, 1.2, 0.08, M(x, 1.57, -L + 0.06));
   bins.trim.box(2 * W, 0.1, 0.16, M(0, 2.14, -L + 0.08));
   const shelves = [1.27, 1.58, 1.89];
@@ -1696,7 +1751,7 @@ function buildBar(bins, glows, rng) {
   bins.china.add(new THREE.CircleGeometry(0.036, 20), M(cupAt[0], cupAt[1] + 0.058, cupAt[2], 0, -Math.PI / 2), "auto", [0.12, 0.06, 0.03]);
   const coupe = [[0, 0], [0.035, 0], [0.008, 0.01], [0.005, 0.09], [0.05, 0.11], [0.058, 0.13], [0.054, 0.13], [0.046, 0.115], [0.004, 0.1], [0, 0.1]].map(([r, h]) => new THREE.Vector2(r, h));
   for (const [x, z] of [[-0.55, BAR.front - 0.2], [-0.42, BAR.front - 0.3]]) bins.bottles.add(new THREE.LatheGeometry(coupe, 18), M(x, BAR.top, z), "auto", [0.7, 0.72, 0.7]);
-  return { mirror, cupAt };
+  return { cupAt };
 }
 
 /** The vestibule: coats on a brass rack, a trunk and cases, a radio and a little bookcase under the end windows. */
@@ -1730,21 +1785,396 @@ function buildVestibule(bins, glows, rng) {
   for (const k of [-0.2, 0, 0.2]) bins.brass.box(0.006, 0.36, 0.012, mul(rm, M(-0.155, -0.08, k)));
   glowGeo(glows, new THREE.CircleGeometry(0.09, 24, 0, Math.PI), mul(rm, M(-0.152, 0.17, 0, -Math.PI / 2)), [0.75, 0.4, 0.13]);
   for (const k of [-0.25, 0.25]) bins.brass.cyl(0.022, 0.022, 0.025, 14, mul(rm, M(-0.16, 0.17, k, 0, 0, Math.PI / 2)));
+  // tonight's paper, folded, on top of the radio
+  const nm = M(W - 0.17, 0.746, 7.42, 0.14);
+  bins.leather.box(0.2, 0.012, 0.3, nm, [0.62, 0.58, 0.48]);
+  bins.paper.add(sheetGeo(new THREE.PlaneGeometry(0.2, 0.3), SHEET.news), mul(nm, M(0, 0.0065, 0, 0, -Math.PI / 2)), "keep");
   // a little bookcase under the left-hand window
   const bm = M(-W + 0.16, 0.37, 7.25);
   bins.trim.box(0.05, 0.74, 1.1, mul(bm, M(-0.125, 0, 0)), 0.6);
   for (const s of [-1, 1]) bins.trim.box(0.3, 0.74, 0.03, mul(bm, M(0, 0, s * 0.535)), 0.85);
   for (const y of [-0.355, 0, 0.355]) bins.trim.box(0.3, 0.03, 1.1, mul(bm, M(0, y, 0)), 0.85);
+  let books = 0;
   for (const y of [-0.34, 0.015]) {
     let z = -0.5;
     while (z < 0.46) {
       const t = 0.025 + rng() * 0.035;
       const h = 0.2 + rng() * 0.1;
-      const c = [[0.28, 0.08, 0.06], [0.1, 0.14, 0.2], [0.13, 0.19, 0.12], [0.38, 0.31, 0.21], [0.16, 0.11, 0.07]][Math.floor(rng() * 5)];
-      bins.leather.box(0.2, h, t, mul(bm, M(0, y + h / 2, z + t / 2)), c);
+      const ci = Math.floor(rng() * 5);
+      const d = 0.2 - 0.03 * ((books * 7) % 3);
+      bins.leather.box(d, h, t, mul(bm, M((d - 0.2) / 2, y + h / 2, z + t / 2)), BOOKS[ci]);
+      // the spine faces the aisle: gilt bands and a title label, eight bindings
+      const k = books++ % 2 && ci < 3 ? 5 + ci : ci;
+      const [rx, ry, rw, rh] = SHEET.spines;
+      bins.paper.add(sheetGeo(new THREE.PlaneGeometry(t, h), [rx + (k * rw) / 8, ry, rw / 8, rh]), mul(bm, M(d - 0.1 + 0.0006, y + h / 2, z + t / 2, Math.PI / 2)), "keep", 0.9);
       z += t + 0.004;
     }
   }
+}
+
+// ------------------------------------------------------------------- props
+// Printed things share one sheet: the evening card on every table, the
+// timetable and the route by the door, the notice on the bar, a ticket, the
+// tea tin's label and two luggage tags. Regions are [x, y, w, h] of the sheet.
+const SHEET = {
+  menu: [0, 0, 0.375, 0.5],
+  times: [0.375, 0, 0.375, 0.5],
+  quiet: [0, 0.5, 0.375, 0.5],
+  route: [0.375, 0.5, 0.375, 0.5],
+  ticket: [0.75, 0, 0.25, 0.125],
+  tin: [0.75, 0.125, 0.25, 0.1875],
+  tagA: [0.75, 0.3125, 0.125, 0.125],
+  tagB: [0.875, 0.3125, 0.125, 0.125],
+  news: [0.75, 0.4375, 0.25, 0.375],
+  spines: [0.75, 0.8125, 0.25, 0.1875],
+};
+const BOOKS = [[0.28, 0.08, 0.06], [0.1, 0.14, 0.2], [0.13, 0.19, 0.12], [0.38, 0.31, 0.21], [0.16, 0.11, 0.07]]; // cloth and leather bindings (linear)
+const STOPS = [["Halvard Quay", "21 40"], ["Brenna", "22 18"], ["Osmark Junction", "23 02"], ["Tallow Bridge", "23 47"], ["Lake Syv", "00 31"], ["Kettle Pass", "01 26"], ["Vintergard", "02 40"], ["Nornes", "04 05"], ["Aurora Halt", "05 12"], ["Polar Terminus", "06 30"]];
+
+function texPaper(kit, S) {
+  const nz = kit.noise(83);
+  return kit.canvasTexture(S, S, (ctx) => {
+    const INK = "#2a1a14";
+    const PLUM = "#5a1c3e";
+    const GOLD = "#a67c3a";
+    ctx.fillStyle = "#e9dfc8";
+    ctx.fillRect(0, 0, S, S);
+    // each region is drawn in its own units: 1000 across
+    const region = ([x, y, w, h], paper, draw) => {
+      ctx.save();
+      ctx.translate(x * S, y * S);
+      ctx.beginPath();
+      ctx.rect(0, 0, w * S, h * S);
+      ctx.clip();
+      ctx.scale((w * S) / 1000, (w * S) / 1000);
+      const H = (1000 * h) / w;
+      ctx.fillStyle = paper;
+      ctx.fillRect(0, 0, 1000, H);
+      // a little tooth in the paper
+      for (let i = 0; i < 60; i++) {
+        ctx.fillStyle = `rgba(90,60,30,${(0.02 + 0.03 * nz.noise(i * 0.37, x * 9 + y * 5)).toFixed(3)})`;
+        ctx.fillRect(1000 * nz.noise(i * 1.7, 3 + x * 7), H * nz.noise(i * 2.3, 9 + y * 7), 180, 2);
+      }
+      draw(H);
+      ctx.restore();
+    };
+    const text = (str, x, y, px, { align = "center", colour = INK, weight = "", space = 0, font = "Georgia, 'Times New Roman', serif" } = {}) => {
+      ctx.font = `${weight} ${px}px ${font}`;
+      ctx.textAlign = align;
+      ctx.textBaseline = "alphabetic";
+      ctx.letterSpacing = `${space}px`;
+      ctx.fillStyle = colour;
+      ctx.fillText(str, x, y);
+    };
+    const rule = (x0, x1, y, w = 3, colour = INK) => {
+      ctx.fillStyle = colour;
+      ctx.fillRect(x0, y - w / 2, x1 - x0, w);
+    };
+    const star = (cx, cy, R, colour) => {
+      ctx.beginPath();
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        const r = (i % 2 ? 0.38 : 1) * R;
+        ctx[i ? "lineTo" : "moveTo"](cx + Math.sin(a) * r, cy - Math.cos(a) * r);
+      }
+      ctx.closePath();
+      ctx.fillStyle = colour;
+      ctx.fill();
+    };
+    const border = (H, colour) => {
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = 10;
+      ctx.strokeRect(40, 40, 920, H - 80);
+      ctx.lineWidth = 3;
+      ctx.strokeRect(62, 62, 876, H - 124);
+    };
+    const leaders = (rows, y0, dy, px) => {
+      rows.forEach(([a, b], i) => {
+        const y = y0 + i * dy;
+        text(a, 120, y, px, { align: "left" });
+        text(b, 880, y, px, { align: "right" });
+        const wa = ctx.measureText(b).width;
+        ctx.font = `${px}px Georgia, serif`;
+        const wl = ctx.measureText(a).width;
+        ctx.fillStyle = "rgba(42,26,20,0.55)";
+        for (let x = 120 + wl + 22; x < 880 - wa - 16; x += 18) ctx.fillRect(x, y - 5, 5, 5);
+      });
+    };
+    region(SHEET.menu, "#efe6d0", (H) => {
+      border(H, PLUM);
+      star(500, 170, 46, GOLD);
+      text("THE NIGHT TRAIN", 500, 290, 62, { space: 10, weight: "bold" });
+      text("Lounge Car", 500, 356, 46, { weight: "italic", colour: PLUM });
+      rule(300, 700, 392, 3, GOLD);
+      text("EVENING CARD", 500, 470, 50, { space: 12, colour: PLUM });
+      leaders([["Black tea, lemon", "4"], ["Smoked tea, by the glass", "5"], ["Cocoa", "5"], ["Coffee, small pot", "6"]], 568, 74, 44);
+      rule(420, 580, 838, 2, GOLD);
+      leaders([["Honey cake", "7"], ["Rye, salted butter", "6"], ["Pear & walnuts", "8"]], 912, 74, 44);
+      rule(300, 700, 1120, 3, GOLD);
+      text("Lamps are lit at taken tables.", 500, 1186, 36, { weight: "italic" });
+      text("Please ring once for the steward.", 500, 1236, 36, { weight: "italic" });
+    });
+    region(SHEET.times, "#ece2c9", (H) => {
+      border(H, INK);
+      text("NIGHT SERVICE 7", 500, 170, 70, { space: 8, weight: "bold" });
+      text("NORTHBOUND  ·  DAILY", 500, 232, 36, { space: 8, colour: PLUM });
+      rule(100, 900, 268, 6);
+      text("Station", 120, 330, 34, { align: "left", weight: "italic" });
+      text("dep.", 880, 330, 34, { align: "right", weight: "italic" });
+      rule(100, 900, 350, 2);
+      STOPS.forEach(([name, at], i) => {
+        const y = 420 + i * 78;
+        if (i % 2) {
+          ctx.fillStyle = "rgba(90,60,30,0.08)";
+          ctx.fillRect(100, y - 52, 800, 78);
+        }
+        text(name, 120, y, 46, { align: "left", weight: i === 0 || i === 9 ? "bold" : "" });
+        text(at, 880, y, 46, { align: "right", font: "'Courier New', monospace", weight: "bold" });
+      });
+      rule(100, 900, 1160, 6);
+      text("Lake Syv: stops on request.  Lounge car open all night.", 500, 1216, 30, { weight: "italic" });
+    });
+    region(SHEET.quiet, "#efe6d0", (H) => {
+      border(H, GOLD);
+      star(500, 210, 56, PLUM);
+      text("QUIET CAR", 500, 400, 104, { space: 14, weight: "bold" });
+      rule(260, 740, 450, 4, GOLD);
+      text("People are at their books.", 500, 560, 54, { weight: "italic" });
+      text("Speak softly,", 500, 680, 60);
+      text("turn pages gently,", 500, 760, 60);
+      text("leave the lamp as you found it.", 500, 840, 60);
+      rule(260, 740, 920, 4, GOLD);
+      text("Tea from the samovar", 500, 1020, 50, { colour: PLUM });
+      text("until Polar Terminus", 500, 1084, 50, { colour: PLUM });
+      text("—  the steward  —", 500, 1200, 38, { weight: "italic" });
+    });
+    region(SHEET.route, "#e6dcc4", (H) => {
+      border(H, INK);
+      text("THE NORTH LINE", 500, 160, 64, { space: 10, weight: "bold" });
+      text("coast to the polar terminus, 612 km", 500, 214, 32, { weight: "italic", colour: PLUM });
+      // the line: a slow S from the quay to the terminus, a lake, hills, the moon
+      const at = (k) => [300 + 150 * Math.sin(k * 2.6 + 0.4) + 120 * k, 1180 - k * 890];
+      ctx.fillStyle = "rgba(60,90,120,0.28)";
+      ctx.beginPath();
+      ctx.ellipse(690, 780, 150, 70, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(42,26,20,0.4)";
+      ctx.lineWidth = 3;
+      for (const [hx, hy] of [[170, 520], [240, 500], [760, 420], [830, 440], [200, 900]]) {
+        ctx.beginPath();
+        ctx.moveTo(hx - 40, hy);
+        ctx.lineTo(hx, hy - 50);
+        ctx.lineTo(hx + 40, hy);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = PLUM;
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      for (let i = 0; i <= 60; i++) ctx[i ? "lineTo" : "moveTo"](...at(i / 60));
+      ctx.stroke();
+      STOPS.forEach(([name], i) => {
+        const [x, y] = at(i / 9);
+        ctx.fillStyle = "#efe6d0";
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(x, y, i === 0 || i === 9 ? 16 : 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        const left = i % 2 === 1;
+        text(name, x + (left ? -30 : 30), y + 11, 32, { align: left ? "right" : "left" });
+      });
+      ctx.fillStyle = GOLD;
+      ctx.beginPath();
+      ctx.arc(820, 300, 34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#e6dcc4";
+      ctx.beginPath();
+      ctx.arc(836, 290, 30, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    region(SHEET.ticket, "#d9c49a", (H) => {
+      ctx.fillStyle = PLUM;
+      ctx.fillRect(0, 0, 150, H);
+      ctx.save();
+      ctx.translate(98, H / 2);
+      ctx.rotate(-Math.PI / 2);
+      text("No 0427", 0, 0, 64, { colour: "#efe6d0", weight: "bold", font: "'Courier New', monospace" });
+      ctx.restore();
+      text("NIGHT TRAIN", 570, 130, 92, { weight: "bold", space: 8 });
+      rule(200, 950, 168, 5);
+      text("Halvard Quay  to  Polar Terminus", 570, 258, 52);
+      text("LOUNGE CAR 3  ·  ONE SEAT  ·  SINGLE", 570, 350, 42, { space: 4, colour: PLUM });
+      text("valid on the night of issue only", 570, 432, 38, { weight: "italic" });
+    });
+    region(SHEET.tin, "#efe6d0", (H) => {
+      ctx.strokeStyle = GOLD;
+      ctx.lineWidth = 14;
+      ctx.strokeRect(30, 30, 940, H - 60);
+      text("NORTH LINE", 500, 190, 96, { weight: "bold", space: 12, colour: PLUM });
+      rule(250, 750, 236, 5, GOLD);
+      text("SMOKED BLACK TEA", 500, 370, 84, { space: 6 });
+      text("blend No 7 for the night service", 500, 480, 54, { weight: "italic" });
+      star(500, 590, 50, GOLD);
+      text("250 g", 860, 690, 50, { align: "right" });
+      text("keep dry", 140, 690, 50, { align: "left", weight: "italic" });
+    });
+    region(SHEET.news, "#ddd3bb", (H) => {
+      text("The North Line Gazette", 500, 130, 84, { weight: "italic bold" });
+      rule(40, 960, 164, 8);
+      text("NIGHT EDITION", 60, 208, 30, { align: "left", space: 4 });
+      text("printed aboard · price 2", 940, 208, 30, { align: "right", weight: "italic" });
+      rule(40, 960, 228, 3);
+      text("SNOW SHUTS THE", 500, 330, 96, { weight: "bold" });
+      text("KETTLE PASS ROAD", 500, 430, 96, { weight: "bold" });
+      text("the line stays open; ploughs out since dusk", 500, 494, 38, { weight: "italic" });
+      // an engraving: hills, the line, a small moon
+      ctx.fillStyle = "#4a4038";
+      ctx.fillRect(60, 540, 480, 330);
+      ctx.fillStyle = "#b9ad94";
+      ctx.beginPath();
+      ctx.moveTo(60, 800);
+      for (let i = 0; i <= 12; i++) ctx.lineTo(60 + i * 40, 760 - 120 * nz.noise(i * 0.6, 4.2) - (i === 7 ? 60 : 0));
+      ctx.lineTo(540, 870);
+      ctx.lineTo(60, 870);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(450, 610, 26, 0, Math.PI * 2);
+      ctx.fill();
+      // columns of type
+      const col = (x0, y0, y1, w) => {
+        for (let y = y0, i = 0; y < y1; y += 24, i++) {
+          ctx.fillStyle = "rgba(42,26,20,0.62)";
+          ctx.fillRect(x0, y, w * (i % 7 === 6 ? 0.55 : 0.9 + 0.1 * nz.noise(i * 1.3, x0 * 0.01)), 9);
+        }
+      };
+      col(580, 548, 880, 370);
+      text("Lake Syv ice holds", 60, 950, 50, { align: "left", weight: "bold" });
+      text("Samovar tea all night", 540, 950, 50, { align: "left", weight: "bold" });
+      rule(505, 525, 1180, 3);
+      ctx.fillRect(513, 900, 3, H - 950);
+      col(60, 986, H - 50, 420);
+      col(540, 986, H - 50, 420);
+    });
+    region(SHEET.spines, "#000", (H) => {
+      for (let k = 0; k < 8; k++) {
+        const c = k < 5 ? BOOKS[k] : BOOKS[k - 5].map((v) => v * 0.6);
+        const x = k * 125;
+        ctx.fillStyle = `rgb(${c.map((v) => Math.round(255 * Math.pow(v, 1 / 2.2))).join(",")})`;
+        ctx.fillRect(x, 0, 125, H);
+        ctx.fillStyle = "rgba(0,0,0,0.3)";
+        ctx.fillRect(x, 0, 14, H);
+        ctx.fillRect(x + 111, 0, 14, H);
+        const gilt = k % 3 === 1 ? "#cfc6ae" : "#c39a4e";
+        for (const y of k % 2 ? [60, 84, H - 90, H - 66] : [50, 180, 196, H - 140, H - 60]) rule(x + 14, x + 111, y, 9, gilt);
+        ctx.fillStyle = k % 2 ? "rgba(20,12,8,0.75)" : "rgba(120,30,30,0.7)";
+        ctx.fillRect(x + 22, 240, 81, 170);
+        for (const y of [280, 320, 360]) rule(x + 36, x + 89, y, 8, gilt);
+        if (k % 4 < 2) star(x + 62, 540, 22, gilt);
+      }
+    });
+    for (const [key, name, colour] of [["tagA", "POLAR TERMINUS", PLUM], ["tagB", "VINTERGARD", "#1f3a34"]])
+      region(SHEET[key], "#d8c8a4", (H) => {
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 36;
+        ctx.strokeRect(50, 50, 900, H - 100);
+        text("NIGHT TRAIN", 500, 330, 104, { weight: "bold", colour });
+        text(name, 500, 560, 92, { space: 4 });
+        text("rack · car 3", 500, 760, 84, { weight: "italic" });
+      });
+  }, { anisotropy: 8 });
+}
+
+/** A sheet of paper w x h showing one region of the printed sheet (uv kept by the bin). */
+function sheetGeo(geo, [x, y, w, h]) {
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, x + uv.getX(i) * w, 1 - (y + (1 - uv.getY(i)) * h));
+  return geo;
+}
+
+/** A folded card standing on a surface at `base` (its foot), both faces printed. */
+function tentCard(bins, base, w, h, key) {
+  const a = 0.24;
+  for (const yaw of [0, Math.PI])
+    bins.paper.add(sheetGeo(new THREE.PlaneGeometry(w, h), SHEET[key]), mul(base, mul(M(0, 0, 0, yaw), M(0, (h / 2) * Math.cos(a), (h / 2) * Math.sin(a), 0, -a))), "keep");
+}
+
+/**
+ * The small particular things: the evening card and a ticket on the tables,
+ * the timetable and the route in brass frames by the door, and on the bar a
+ * samovar with its teapot, two glasses of tea in brass holders, the tea tin
+ * and the quiet-car notice. Returns the contact shadows and steam they want.
+ */
+function buildProps(bins, rng) {
+  const contacts = [];
+  // tables: the card stands by the window, turned to the aisle; some tables keep a ticket under the lamp
+  for (let b = 0; b < 8; b++) {
+    const side = b < 4 ? -1 : 1;
+    const zb = BAYS[b % 4];
+    const x = side * 1.29;
+    const z = zb + 0.25;
+    tentCard(bins, M(x, TOP + 0.001, z, -side * (0.5 + 0.3 * rng())), 0.082, 0.11, "menu");
+    contacts.push([x, TOP, z, 0.16, 0.13]);
+    contacts.push([side * LAMP.x, TOP, zb, 0.3, 0.3]);
+    if (rng() < 0.65) {
+      const tz = zb - 0.2 - 0.06 * rng();
+      const yaw = side * (0.2 + rng() * 0.9);
+      bins.paper.add(sheetGeo(new THREE.PlaneGeometry(0.084, 0.042), SHEET.ticket), M(side * 1.3, TOP + 0.0025, tz, yaw, -Math.PI / 2), "keep");
+    }
+  }
+  // by the vestibule door: the timetable and the route, framed, under the sconces
+  for (const [s, key] of [[1, "times"], [-1, "route"]]) {
+    const m = M(s * 0.92, 1.1, L - 0.016, Math.PI);
+    bins.paper.add(sheetGeo(new THREE.PlaneGeometry(0.3, 0.4), SHEET[key]), m, "keep", 0.9);
+    const t = 0.016;
+    for (const k of [-1, 1]) {
+      bins.brass.box(0.3 + 2 * t, t, 0.014, mul(m, M(0, k * (0.2 + t / 2), 0)));
+      bins.brass.box(t, 0.4, 0.014, mul(m, M(k * (0.15 + t / 2), 0, 0)));
+    }
+  }
+  // the bar
+  const y = BAR.top;
+  const sx = -0.1;
+  const sz = -8.69;
+  const lathe = (pts, seg) => new THREE.LatheGeometry(pts.map(([r, h]) => new THREE.Vector2(r, h)), seg);
+  // samovar: foot, waist, urn, shoulder, chimney and crown; two handles, a tap with its key
+  bins.brass.add(lathe([[0, 0], [0.068, 0], [0.072, 0.012], [0.05, 0.02], [0.034, 0.04], [0.044, 0.056], [0.08, 0.076], [0.101, 0.125], [0.105, 0.185], [0.097, 0.245], [0.076, 0.282], [0.082, 0.292], [0.052, 0.306], [0.038, 0.33], [0.034, 0.36], [0.046, 0.374], [0.032, 0.38], [0, 0.38]], 24), M(sx, y, sz));
+  for (const k of [-1, 1]) {
+    bins.brass.add(new THREE.TorusGeometry(0.03, 0.006, 6, 12, Math.PI), M(sx + k * 0.1, y + 0.2, sz, 0, 0, -k * Math.PI / 2));
+    bins.trim.cyl(0.011, 0.011, 0.05, 8, M(sx + k * 0.13, y + 0.2, sz), 0.5);
+  }
+  bins.brass.cyl(0.009, 0.011, 0.075, 8, M(sx, y + 0.105, sz + 0.125, 0, Math.PI / 2));
+  bins.brass.cyl(0.006, 0.008, 0.03, 8, M(sx, y + 0.092, sz + 0.158));
+  bins.brass.box(0.008, 0.034, 0.03, M(sx, y + 0.132, sz + 0.14));
+  // the teapot keeping warm on the crown
+  bins.china.add(lathe([[0, 0], [0.022, 0], [0.046, 0.02], [0.05, 0.044], [0.036, 0.066], [0.014, 0.074], [0.01, 0.084], [0.014, 0.09], [0, 0.092]], 18), M(sx, y + 0.38, sz), "auto", 0.95);
+  bins.china.cyl(0.006, 0.01, 0.055, 8, M(sx - 0.058, y + 0.425, sz, 0, 0, 0.9), 0.95);
+  bins.china.add(new THREE.TorusGeometry(0.022, 0.005, 6, 12, Math.PI), M(sx + 0.05, y + 0.42, sz, 0, 0, -Math.PI / 2), "auto", 0.95);
+  contacts.push([sx, y, sz, 0.3, 0.3]);
+  // two glasses of tea in brass holders
+  const steam = [[0.28, y + 0.065, BAR.front - 0.17, 0.14, 0.3], [sx, y + 0.47, sz, 0.2, 0.42]];
+  for (const [gx, gz, turn] of [[0.07, -8.5, 0.6], [-0.05, -8.47, 2.2]]) {
+    bins.bottles.add(lathe([[0, 0.006], [0.029, 0.006], [0.0326, 0.089], [0.033, 0.098], [0.0315, 0.098], [0.029, 0.086], [0, 0.086]], 16), M(gx, y, gz), "auto", (px, py) => (py > 0.09 ? [0.75, 0.76, 0.74] : [0.62, 0.24, 0.05]));
+    bins.brass.add(lathe([[0, 0], [0.036, 0], [0.037, 0.006], [0.0315, 0.012], [0.034, 0.058], [0.036, 0.06]], 16), M(gx, y, gz));
+    bins.brass.add(new THREE.TorusGeometry(0.02, 0.004, 5, 10, Math.PI), M(gx + Math.cos(turn) * 0.035, y + 0.034, gz - Math.sin(turn) * 0.035, turn, 0, -Math.PI / 2));
+    contacts.push([gx, y, gz, 0.13, 0.13]);
+    steam.push([gx, y + 0.09, gz, 0.1, 0.22]);
+  }
+  // the tea tin, its lid off beside it, and the notice
+  const tx = 0.47;
+  const tz = -8.7;
+  bins.leather.cyl(0.05, 0.05, 0.125, 20, M(tx, y + 0.0625, tz), [0.05, 0.11, 0.09]);
+  bins.brass.cyl(0.052, 0.052, 0.014, 20, M(tx, y + 0.13, tz));
+  bins.paper.add(sheetGeo(new THREE.CylinderGeometry(0.0508, 0.0508, 0.078, 14, 1, true, -0.2 * Math.PI, 0.66 * Math.PI), SHEET.tin), M(tx, y + 0.06, tz), "keep");
+  contacts.push([tx, y, tz, 0.17, 0.17]);
+  tentCard(bins, M(-1.14, y + 0.001, -8.52, 0.25), 0.115, 0.153, "quiet");
+  contacts.push([-1.14, y, -8.52, 0.2, 0.16]);
+  // the steward's bell
+  bins.brass.cyl(0.042, 0.046, 0.008, 20, M(-0.96, y + 0.004, -8.45));
+  bins.brass.add(new THREE.SphereGeometry(0.034, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), M(-0.96, y + 0.008, -8.45));
+  bins.brass.cyl(0.006, 0.006, 0.014, 8, M(-0.96, y + 0.047, -8.45));
+  contacts.push([-0.96, y, -8.45, 0.15, 0.15], [W - 0.17, 0.74, 7.42, 0.3, 0.4]);
+  return { contacts, steam };
 }
 
 // -------------------------------------------------------------------- room
@@ -1858,6 +2288,7 @@ export async function buildRoom(kit) {
     marble: lit(new THREE.MeshStandardMaterial({ color: PAL.marble, roughness: 0.14, envMapIntensity: 1.0 })),
     china: lit(new THREE.MeshStandardMaterial({ color: 0xf2eee6, vertexColors: true, roughness: 0.18, envMapIntensity: 0.9 })),
     bottles: lit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.08, envMapIntensity: 1.5, transparent: false })),
+    paper: lit(new THREE.MeshStandardMaterial({ map: texPaper(kit, S), vertexColors: true, roughness: 0.78, side: THREE.DoubleSide, envMapIntensity: 0.3 })),
   };
   // backlit bottles glow in their own colour
   const bottleBase = mats.bottles.onBeforeCompile;
@@ -1868,7 +2299,7 @@ export async function buildRoom(kit) {
   mats.bottles.customProgramCacheKey = () => "train-bottles";
   // one merged mesh per material (the number is the UV scale in metres)
   const bins = {};
-  for (const [k, v] of Object.entries({ trim: 1.1, burl: 0.7, brass: 0.3, velvet: 0.5, wool: 0.6, leather: 0.5, marble: 1.2, china: 0.3, bottles: 0.3 })) bins[k] = new Bin(v);
+  for (const [k, v] of Object.entries({ trim: 1.1, burl: 0.7, brass: 0.3, velvet: 0.5, wool: 0.6, leather: 0.5, marble: 1.2, china: 0.3, bottles: 0.3, paper: 1 })) bins[k] = new Bin(v);
   const glows = [];
 
   // ---- the car
@@ -1892,6 +2323,7 @@ export async function buildRoom(kit) {
   const linenGeo = buildTables(bins);
   const bar = buildBar(bins, glows, rng);
   buildVestibule(bins, glows, rng);
+  const props = buildProps(bins, kit.rng("train-paper"));
 
   // floor and runner
   const floorGeo = new THREE.PlaneGeometry(2 * W, 2 * L, 8, 40).rotateX(-Math.PI / 2);
@@ -1919,8 +2351,7 @@ export async function buildRoom(kit) {
   meshOf(runGeo, runMat, false);
 
   // merged static parts (the trim also takes the car's own occlusion)
-  for (const k in bins) meshOf(bins[k].build(k === "trim" ? carAO : null), mats[k], k !== "china" && k !== "bottles");
-  meshOf(bar.mirror, lit(new THREE.MeshStandardMaterial({ color: 0x3a342c, roughness: 0.06, metalness: 1, envMapIntensity: 1.3 })), false);
+  for (const k in bins) meshOf(bins[k].build(k === "trim" ? carAO : null), mats[k], k !== "china" && k !== "bottles" && k !== "paper");
   const linenMat = lit(new THREE.MeshStandardMaterial({ map: texLinen(kit, S / 2), vertexColors: true, roughness: 0.82, side: THREE.DoubleSide, envMapIntensity: 0.4 }));
   meshOf(linenGeo, linenMat);
   const glowMesh = new THREE.Mesh(mergeGeometries(glows), glowMaterial(fog));
@@ -1940,8 +2371,7 @@ export async function buildRoom(kit) {
   });
 
   // steam over the cup
-  const steam = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.3).translate(0, 0.15, 0), steamMaterial());
-  steam.position.set(bar.cupAt[0], bar.cupAt[1] + 0.065, bar.cupAt[2]);
+  const steam = new THREE.Mesh(steamGeometry(props.steam), steamMaterial());
   steam.frustumCulled = false;
   car.add(steam);
 
@@ -1959,9 +2389,10 @@ export async function buildRoom(kit) {
   shadeGeo.setAttribute("aK", shadeOn);
   const shades = new THREE.InstancedMesh(shadeGeo, shadeMaterial(fog), NL);
   lampBrass.castShadow = shades.castShadow = true;
-  const nContact = n + 8 + STOOLS.length;
+  const nFloor = n + 8 + STOOLS.length;
+  const nContact = nFloor + props.contacts.length;
   const contactGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-  contactGeo.setAttribute("aK", new THREE.InstancedBufferAttribute(new Float32Array(nContact).fill(0.55), 1));
+  contactGeo.setAttribute("aK", new THREE.InstancedBufferAttribute(new Float32Array(nContact).fill(0.55).fill(0.38, nFloor), 1));
   const contact = new THREE.InstancedMesh(contactGeo, contactMaterial(), nContact);
   car.add(chairs, legs, lampBrass, shades, contact);
   const m4 = new THREE.Matrix4();
@@ -1972,6 +2403,8 @@ export async function buildRoom(kit) {
   const flat = (x, y, z, yaw, sx, sz) => m4.compose(pv.set(x, y, z), q.setFromAxisAngle(yAxis, yaw), V3(sx, 1, sz));
   for (let b = 0; b < 8; b++) contact.setMatrixAt(n + b, flat((b < 4 ? -1 : 1) * 1.02, 0.004, BAYS[b % 4], 0, 0.42, 0.42));
   STOOLS.forEach((x, i) => contact.setMatrixAt(n + 8 + i, flat(x, 0.004, STOOL_Z, 0, 0.5, 0.5)));
+  // what stands on the linen and the counter sits in a little shade of its own
+  props.contacts.forEach(([x, y, z, sx, sz, yaw = 0], i) => contact.setMatrixAt(nFloor + i, flat(x, y + 0.0015, z, yaw, sx, sz)));
   const lampBase = [];
   for (let i = 0; i < NL; i++) {
     const x = i < 8 ? lampP[i].x : lampP[8].x;
@@ -2149,6 +2582,11 @@ export async function buildRoom(kit) {
         shades.setMatrixAt(i, m4);
       }
       shades.instanceMatrix.needsUpdate = true;
+      // the line curves gently one way and back, so the moon drifts along the windows and its light across the tables
+      const curve = info.reduced ? 0.08 : 0.08 + 0.07 * Math.sin(t * 0.047 + 0.6) + 0.03 * Math.sin(t * 0.019 + 2.1);
+      swing(glassMat.uniforms.uMoon.value, MOON, curve);
+      swing(moon.position, MOON_LIGHT, curve).multiplyScalar(25);
+      glassMat.uniforms.uCurve.value = curve;
       // the world outside
       const dist = info.reduced ? reducedDist : SPEED * t;
       const off = glassMat.uniforms.uOff.value;

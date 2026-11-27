@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The focus timer: a pure state machine. Every function takes the current
 // time in milliseconds and returns a new state, so the page, the tests and a
 // tab that slept for an hour all agree on where the timer is.

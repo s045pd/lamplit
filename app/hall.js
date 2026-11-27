@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The render kit every room is drawn with: the renderer, the post chain
 // (multisampled scene, bloom on the lamps, one finishing pass that tone maps,
 // encodes and adds the vignette and grain), the environment helper rooms use
@@ -83,6 +83,237 @@ export function pickPixelRatio(quality, width, height, soft = false) {
   return Math.max(0.6, Math.min(dpr, cap, fit));
 }
 
+// ------------------------------------------------------------------ pacing
+// The hall is meant to stay open for hours on a laptop, so it draws no more
+// than it has to: about 60 frames a second however fast the screen is, about
+// 30 once a seated visitor has left the page alone for a while, and at fewer
+// pixels when the graphics card cannot keep up.
+
+const FULL_FPS = 60;
+const REST_FPS = 30;
+const REST_AFTER = 20_000; // ms without input before a seated visitor's hall rests
+
+/**
+ * The frame cap. tick(dt, canRest) takes each animation frame's time step and
+ * returns the step to draw with (the time since the last drawn frame), or 0
+ * when this frame is skipped. It draws every n-th frame of the screen's own
+ * rhythm, so frames stay evenly spaced (every 2nd at 120 Hz, never 2-3-2-3).
+ */
+export function createPace() {
+  const ring = new Float32Array(30);
+  const sorted = new Float32Array(30);
+  const medians = [0, 0, 0, 0];
+  let filled = 0;
+  let windows = 0;
+  let refresh = 1 / 60; // seconds between the screen's frames, measured
+  let count = 0;
+  let held = 0;
+  let lastInput = performance.now();
+  const pace = {
+    /** Seconds between the last two drawn frames, per screen frame. */
+    interval: 1 / 60,
+    /** What that would be if nothing ran late. */
+    expected: 1 / 60,
+    /** Seconds since the frame drawn before this one. */
+    drawn: 1 / 60,
+    /** True while resting at the lower rate. */
+    slow: false,
+    every: 1,
+    get refresh() {
+      return refresh;
+    },
+    wake() {
+      lastInput = performance.now();
+    },
+    tick(dt, canRest) {
+      // the screen's rhythm: the shortest of the last few medians, so a few
+      // late frames cannot pass for a slower screen
+      ring[filled++] = dt;
+      if (filled === ring.length) {
+        filled = 0;
+        sorted.set(ring);
+        sorted.sort();
+        medians[windows++ % medians.length] = sorted[ring.length >> 1];
+        refresh = Math.max(1 / 360, Math.min(...medians.filter((m) => m > 0)));
+      }
+      pace.slow = canRest && performance.now() - lastInput > REST_AFTER;
+      pace.every = Math.max(1, Math.floor(1 / (refresh * (pace.slow ? REST_FPS : FULL_FPS)) + 0.25));
+      held += dt;
+      if (++count < pace.every) return 0;
+      const step = held;
+      pace.drawn = step;
+      pace.interval = step / count;
+      pace.expected = refresh;
+      count = 0;
+      held = 0;
+      return step;
+    },
+  };
+  return pace;
+}
+
+// The graphics card's own timer cannot say "too slow": a card that is not
+// busy clocks down and fills the frame anyway, so its reading grows as the
+// work shrinks (on an M3 Pro the Reading Room read 17 ms a frame at 60 frames a
+// second, every frame on time, and 9.5 ms at a 0.68 scale, which it draws in
+// 6 ms flat out). A limit on it stepped down to 0.68 for nothing. So only late
+// frames step down; a short reading on the timer still says there is room.
+const GPU_SHORT = 7.5; // ms: under this there is room for more
+const STEP = 0.88;
+
+/**
+ * Adaptive resolution. sample() takes one drawn frame's timing and returns
+ * true when `scale` (the share of the starting pixel ratio to draw at)
+ * changed: small steps down while frames run late, a step back up after a
+ * calm spell or a short reading on the graphics card's own timer (where the
+ * browser has one), and a longer wait before trying again each time a step
+ * up turned out to be too much. When all the way down bought nothing (a
+ * browser that holds frames at 30 a second, a busy processor), it goes back
+ * to where it was and stops chasing those late frames.
+ */
+export function createScaler() {
+  let n = 0;
+  let sum = 0;
+  let spent = 0;
+  let gn = 0;
+  let gsum = 0;
+  let skip = 1; // windows to pass over (targets were just rebuilt)
+  let calm = 0;
+  let wait = 3; // calm windows before a step up without a timer
+  let sinceUp = 99;
+  let downs = 0;
+  let firstMean = 0;
+  let firstScale = 1;
+  let stuck = false; // late frames that fewer pixels do not cure (a 30 Hz power mode, a busy CPU)
+  const scaler = {
+    scale: 1,
+    floor: 1,
+    /** The last window's mean ms on the graphics card, or null without a timer. */
+    gpu: null,
+    /** After a resize or a new room: let the next window pass. */
+    settle() {
+      skip = 1;
+      n = sum = spent = gn = gsum = 0;
+      scaler.scale = Math.max(scaler.floor, scaler.scale);
+    },
+    /** interval, expected: seconds per screen frame (createPace); drawn:
+     * seconds since the frame drawn before this one. */
+    sample(interval, expected, drawn, resting, gpuMs) {
+      if (scaler.floor >= 1 && scaler.scale >= 1) return false;
+      n++;
+      sum += interval;
+      spent += drawn;
+      if (gpuMs !== null) {
+        gn++;
+        gsum += gpuMs;
+      }
+      if (n < 45 && spent < 1.5) return false;
+      const mean = sum / n;
+      const each = spent / n;
+      const gpu = gn ? gsum / gn : null;
+      n = sum = spent = gn = gsum = 0;
+      if (skip > 0) {
+        skip--;
+        return false;
+      }
+      scaler.gpu = gpu;
+      sinceUp++;
+      const late = mean > expected * 1.25 || (!resting && !stuck && each > 1 / 44);
+      const before = scaler.scale;
+      if (late) {
+        calm = 0;
+        if (downs === 0) {
+          firstMean = mean;
+          firstScale = scaler.scale;
+        } else if (scaler.scale <= scaler.floor && mean > firstMean * 0.9) {
+          // all the way down bought nothing: pixels are not what is slow
+          // (frames land on the screen's beat, so a gain can show late)
+          stuck = true;
+          downs = 0;
+          scaler.scale = firstScale;
+        }
+        if (!stuck || mean > expected * 1.25) {
+          if (sinceUp <= 2) wait = Math.min(wait * 2, 256);
+          downs++;
+          scaler.scale = Math.max(scaler.floor, scaler.scale * STEP);
+        }
+      } else {
+        calm++;
+        downs = 0;
+        const room = calm >= wait || (gpu !== null && gpu < GPU_SHORT && calm >= 2);
+        if (room && scaler.scale < 1) {
+          scaler.scale = Math.min(1, scaler.scale / STEP);
+          calm = 0;
+          sinceUp = 0;
+        }
+      }
+      if (scaler.scale === before) return false;
+      skip = 1;
+      return true;
+    },
+  };
+  return scaler;
+}
+
+/** Milliseconds the graphics card spent on a frame, where the browser can
+ * tell (EXT_disjoint_timer_query_webgl2). One query at a time, read a few
+ * frames later; any trouble turns it off for good. */
+function createGpuTimer(renderer) {
+  const off = { begin() {}, end() {}, take: () => null };
+  if (captureMode) return off;
+  let gl;
+  let ext;
+  try {
+    gl = renderer.getContext();
+    ext = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+  } catch {
+    return off;
+  }
+  if (!ext || !gl.createQuery) return off;
+  let pending = null;
+  let active = null;
+  let age = 0;
+  let ms = null;
+  let dead = false;
+  const guard = (fn) => () => {
+    if (dead) return;
+    try {
+      fn();
+    } catch {
+      dead = true;
+      ms = null;
+    }
+  };
+  return {
+    begin: guard(() => {
+      if (pending) {
+        if (gl.getQueryParameter(pending, gl.QUERY_RESULT_AVAILABLE)) {
+          const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT);
+          const ns = gl.getQueryParameter(pending, gl.QUERY_RESULT);
+          if (!disjoint && ns > 0) ms = ns / 1e6;
+        } else if (++age < 90) return;
+        gl.deleteQuery(pending);
+        pending = null;
+      }
+      age = 0;
+      active = gl.createQuery();
+      gl.beginQuery(ext.TIME_ELAPSED_EXT, active);
+    }),
+    end: guard(() => {
+      if (!active) return;
+      gl.endQuery(ext.TIME_ELAPSED_EXT);
+      pending = active;
+      active = null;
+    }),
+    /** The newest reading, once. */
+    take() {
+      const v = dead ? null : ms;
+      ms = null;
+      return v;
+    },
+  };
+}
+
 // True unless a channel is NaN or infinite. Tested on the exponent bits,
 // which a fast-math GPU compiler cannot fold away the way it can isnan().
 const FINITE = /* glsl */ `
@@ -163,10 +394,12 @@ const FinishShader = {
  * room's look; setSize() follows the canvas.
  */
 export function createPost(renderer, quality, soft = false) {
+  const fullSamples = soft ? 0 : quality === "high" ? 4 : 2;
   const target = new THREE.WebGLRenderTarget(1, 1, {
     type: THREE.HalfFloatType,
-    samples: soft ? 0 : quality === "high" ? 4 : 2,
+    samples: fullSamples,
   });
+  const timer = createGpuTimer(renderer);
   const composer = new EffectComposer(renderer, target);
   const scenePass = new RenderPass(new THREE.Scene(), new THREE.PerspectiveCamera());
   const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.55, 0.9);
@@ -202,7 +435,21 @@ export function createPost(renderer, quality, soft = false) {
       finish.uniforms.uWarmth.value = g.warmth ?? 0;
       finish.material.needsUpdate = true;
     },
-    setSize(width, height, ratio) {
+    /** `ratio` is what to draw at now; `full` is the ratio before adaptive
+     * resolution lowered it (it picks the multisampling, which must not flip
+     * as the resolution steps). */
+    setSize(width, height, ratio, full = ratio) {
+      // Past 3 megapixels at 1.5 device pixels or more per CSS pixel, the
+      // pixels are small enough that 2 samples smooth an edge as well as 4 do
+      // at ratio 1, and the multisampled half-float target is the biggest
+      // thing the graphics card fills each frame.
+      const dense = !captureMode && full >= 1.5 && width * height * full * full > 3e6;
+      const samples = dense ? Math.min(2, fullSamples) : fullSamples;
+      for (const rt of [composer.renderTarget1, composer.renderTarget2]) {
+        if (rt.samples === samples) continue;
+        rt.samples = samples;
+        rt.dispose();
+      }
       renderer.setPixelRatio(ratio);
       renderer.setSize(width, height, false);
       composer.setPixelRatio(ratio);
@@ -211,8 +458,12 @@ export function createPost(renderer, quality, soft = false) {
     },
     render(t) {
       finish.uniforms.uTime.value = t;
+      timer.begin();
       composer.render();
+      timer.end();
     },
+    /** Milliseconds the graphics card spent on a recent frame, or null. */
+    gpuTime: () => timer.take(),
   };
 }
 

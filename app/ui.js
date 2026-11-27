@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit's overlays, drawn as paper cards on the room: the hall card (choose
 // a room, take a seat or just watch), the desk card (your name, your figure,
 // what you are working on, your timer), the timer while you study, the dock,
@@ -158,8 +158,8 @@ export function createUI({ config, mode, capture, looks, onAction }) {
 
     <nav class="dock" data-k="dock" aria-label="Room controls" hidden>
       <div class="seg" role="group" aria-label="View">
-        <button type="button" data-act="view" data-view="desk" aria-pressed="true">${ICON.desk}<span>Desk</span></button>
-        <button type="button" data-act="view" data-view="room" aria-pressed="false">${ICON.room}<span>Room</span></button>
+        <button type="button" data-act="view" data-view="desk" aria-pressed="true" title="Your desk. Drag to look around you, scroll or pinch to zoom; press again or double-click to come back.">${ICON.desk}<span>Desk</span></button>
+        <button type="button" data-act="view" data-view="room" aria-pressed="false" title="The room around your seat. Drag to turn it; press again or double-click to come back.">${ICON.room}<span>Room</span></button>
       </div>
       <button type="button" class="dock-btn" data-act="mixer" aria-expanded="false">${ICON.sound}<span>Sound</span></button>
       <button type="button" class="dock-btn" data-act="labels">${ICON.names}<span data-k="labels">Names near</span></button>
@@ -371,6 +371,7 @@ export function createUI({ config, mode, capture, looks, onAction }) {
   el.radio.addEventListener("change", () => act("radio", el.radio.checked));
 
   // ---------------------------------------------------------- keyboard
+  const ARROWS = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
   document.addEventListener("keydown", (e) => {
     if (e.target.closest?.("input, textarea, select")) return;
     if (e.key === "Escape") {
@@ -383,6 +384,10 @@ export function createUI({ config, mode, capture, looks, onAction }) {
     if (e.code === "Space" && !el.timer.hidden && !e.target.closest?.("button")) {
       e.preventDefault();
       act("pause");
+    } else if (ARROWS[e.key] && !el.dock.hidden && !e.shiftKey && !e.target.closest?.('[role="radiogroup"], [role="slider"], [role="listbox"], [role="menu"]')) {
+      // the arrows turn a seated visitor's view about their own figure
+      e.preventDefault();
+      act("orbit", ARROWS[e.key]);
     } else if (e.key === "v" && !el.dock.hidden) act("view", api.view === "desk" ? "room" : "desk");
     else if (e.key === "m" && !el.dock.hidden) act("mixer");
   });

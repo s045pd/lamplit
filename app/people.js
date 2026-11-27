@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit deskmates: the little people studying in the rooms.
 //
 // A deskmate is a soft vinyl toy about 1.2 m tall made of rigid parts (head

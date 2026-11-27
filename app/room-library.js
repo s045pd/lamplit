@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Reading Room: a vaulted library hall after dark. Rain runs down tall
 // arched windows in front of a painted night city, green banker's lamps glow
 // along three long oak tables, and thousands of book spines climb towards a
@@ -500,7 +500,33 @@ function texBooks(kit, S) {
       ctx.fillStyle = tint ? "#fff" : "#000";
       ctx.fillRect(x, y + CH, w, h);
     };
-    const gilt = (x, y, w, h) => both(x, y, w, h, "#c9a052", false);
+    // gilt is green in the mask row: it keeps its colour and takes a metal's shine
+    const gilt = (x, y, w, h) => {
+      both(x, y, w, h, "#c9a052", false);
+      ctx.fillStyle = "#0f0";
+      ctx.fillRect(x, y + CH, w, h);
+    };
+    const u = CW / 128;
+    /** A stamped title (gilt) or a typed one (ink on a label), across or down the spine. */
+    const word = (str, cx, cy, px, down, ink) => {
+      for (const [dy, colour] of ink ? [[0, ink]] : [[0, "#c9a052"], [CH, "#0f0"]]) {
+        ctx.save();
+        ctx.translate(cx, cy + dy);
+        if (down) ctx.rotate(Math.PI / 2);
+        ctx.font = `600 ${px * u}px "Fraunces Variable", Georgia, serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = colour;
+        ctx.fillText(str, 0, 0);
+        ctx.restore();
+      }
+    };
+    /** The library's shelf mark: a paper label near the foot of the spine. */
+    const shelfMark = (x0, a, b) => {
+      both(x0 + CW * 0.16, CH * 0.81, CW * 0.68, CH * 0.075, "#bdb08f", false);
+      word(a, x0 + CW / 2, CH * 0.833, 17, false, "rgba(30,22,16,0.9)");
+      word(b, x0 + CW / 2, CH * 0.865, 15, false, "rgba(30,22,16,0.9)");
+    };
     for (let i = 0; i < 8; i++) {
       const x0 = i * CW;
       both(x0, 0, CW, CH, "rgb(214,214,214)", true);
@@ -524,6 +550,12 @@ function texBooks(kit, S) {
         band(CH * 0.085, CH * 0.006);
         band(CH * 0.9, CH * 0.012);
       }
+      if (i === 0) word("BOTANY", x0 + CW / 2, CH * 0.42, 40, true);
+      if (i === 0) shelfMark(x0, "581", "BOT");
+      if (i === 6) word("LOGIC", x0 + CW / 2, CH * 0.28, 27);
+      if (i === 7) word("IV", x0 + CW / 2, CH * 0.66, 34);
+      if (i === 5) word("VERSE", x0 + CW / 2, CH * 0.3, 40, true);
+      if (i === 5) shelfMark(x0, "821", "VER");
       if (i === 1 || i === 6) {
         // raised bands with gilt rules between them
         for (const y of [0.18, 0.36, 0.54, 0.72]) {
@@ -535,15 +567,20 @@ function texBooks(kit, S) {
       }
       if (i === 1 || i === 4) {
         both(x0 + m, CH * 0.22, CW - 2 * m, CH * 0.11, i === 1 ? "#1c130d" : "#6d1b13", false);
-        for (let k = 0; k < 3; k++) band(CH * (0.245 + k * 0.025), CH * 0.008);
+        word(i === 1 ? "ANNALS" : "TIDES", x0 + CW / 2, CH * 0.262, i === 1 ? 23 : 28);
+        band(CH * 0.232, CH * 0.004);
+        band(CH * 0.294, CH * 0.004);
       }
       if (i === 2) {
         both(x0 + m * 1.5, CH * 0.3, CW - 3 * m, CH * 0.26, "#d8cba8", false);
         ctx.fillStyle = "rgba(40,28,20,0.6)";
-        for (let k = 0; k < 5; k++) ctx.fillRect(x0 + m * 2.5, CH * (0.34 + k * 0.04), CW - 5 * m, CH * 0.012);
+        ctx.fillRect(x0 + m * 2.5, CH * 0.32, CW - 5 * m, CH * 0.004);
+        ctx.fillRect(x0 + m * 2.5, CH * 0.535, CW - 5 * m, CH * 0.004);
+        word("LETTERS", x0 + CW / 2, CH * 0.43, 34, true, "rgba(40,28,20,0.85)");
+        shelfMark(x0, "826", "LET");
       }
       if (i === 3) {
-        band(CH * 0.42, CH * 0.05);
+        word("OPTICS", x0 + CW / 2, CH * 0.5, 44, true);
         for (let k = 0; k < 6; k++) band(CH * (0.15 + k * 0.03), CH * 0.01);
       }
       if (i === 5) both(x0, CH * 0.55, CW, CH * 0.45, "rgb(120,120,120)", true);
@@ -553,7 +590,7 @@ function texBooks(kit, S) {
         ctx.beginPath();
         ctx.arc(x0 + CW / 2, CH * 0.5, CW * 0.18, 0, 6.283);
         ctx.fill();
-        ctx.fillStyle = "#000";
+        ctx.fillStyle = "#0f0";
         ctx.beginPath();
         ctx.arc(x0 + CW / 2, CH * 1.5, CW * 0.18, 0, 6.283);
         ctx.fill();
@@ -1022,10 +1059,10 @@ function glassMaterial(city, hq, fog) {
   });
 }
 
-/** Instanced decal on a surface: `light` brightens what is under it (dst * (1 + c)), else darkens (dst * c). */
-function decalMaterial(light, colour, gain) {
+/** Instanced contact shadow on a surface: it darkens what is under it (dst * (1 - gain * k)). */
+function decalMaterial(gain) {
   return new THREE.ShaderMaterial({
-    uniforms: { uColor: { value: new THREE.Color(colour) }, uGain: { value: gain } },
+    uniforms: { uGain: { value: gain } },
     vertexShader: /* glsl */ `
       attribute float aK;
       varying vec2 vUv;
@@ -1037,21 +1074,13 @@ function decalMaterial(light, colour, gain) {
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform vec3 uColor;
       uniform float uGain;
       varying vec2 vUv;
       varying float vK;
       void main() {
-        vec2 p = vUv * 2.0 - 1.0;
-      #if ${light ? 1 : 0}
-        float r = length(p);
-        float k = (1.0 - smoothstep(0.62, 1.0, r)) * (0.5 + 0.5 * (1.0 - smoothstep(0.0, 0.7, r)));
-        gl_FragColor = vec4(uColor * k * vK * uGain, 1.0);
-      #else
-        vec2 q = abs(p);
+        vec2 q = abs(vUv * 2.0 - 1.0);
         float k = (1.0 - smoothstep(0.25, 1.0, q.x)) * (1.0 - smoothstep(0.25, 1.0, q.y));
         gl_FragColor = vec4(vec3(1.0 - uGain * vK * k), 1.0);
-      #endif
         #include <colorspace_fragment>
       }
     `,
@@ -1059,8 +1088,8 @@ function decalMaterial(light, colour, gain) {
     depthWrite: false,
     blending: THREE.CustomBlending,
     blendEquation: THREE.AddEquation,
-    blendSrc: light ? THREE.DstColorFactor : THREE.ZeroFactor,
-    blendDst: light ? THREE.OneFactor : THREE.SrcColorFactor,
+    blendSrc: THREE.ZeroFactor,
+    blendDst: THREE.SrcColorFactor,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
@@ -1072,13 +1101,13 @@ function globeMaterial(fog) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color().setRGB(3.2, 2.1, 1.15) },
-      uLevel: { value: [1, 1, 1, 1] },
+      uLevel: { value: [1, 1, 1, 1, 0.5] },
       uFogColor: { value: fog.color },
       uFogDensity: { value: fog.density },
     },
     vertexShader: /* glsl */ `
       attribute float aId;
-      uniform float uLevel[4];
+      uniform float uLevel[5];
       varying float vK;
       varying vec3 vN;
       varying vec3 vWorld;
@@ -1207,10 +1236,11 @@ function patchBooks(mat) {
       .replace("#include <common>", "#include <common>\nattribute float aVar;\nvarying vec2 vBook;")
       .replace("#include <uv_vertex>", "#include <uv_vertex>\nvBook = vec2((uv.x < 1.5 ? uv.x + aVar : uv.x) / 9.0, uv.y);");
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec2 vBook;\nfloat bookMask;")
+      .replace("#include <common>", "#include <common>\nvarying vec2 vBook;\nfloat bookMask;\nfloat bookGilt;")
+      .replace("#include <metalnessmap_fragment>", "#include <metalnessmap_fragment>\nmetalnessFactor = 0.7 * bookGilt;\nroughnessFactor = mix(roughnessFactor, 0.4, bookGilt);")
       .replace(
         "#include <map_fragment>",
-        "diffuseColor.rgb *= texture2D(map, vec2(vBook.x, 0.505 + vBook.y * 0.49)).rgb;\nbookMask = texture2D(map, vec2(vBook.x, 0.005 + vBook.y * 0.49)).r;",
+        "diffuseColor.rgb *= texture2D(map, vec2(vBook.x, 0.505 + vBook.y * 0.49)).rgb;\nvec2 bm = texture2D(map, vec2(vBook.x, 0.005 + vBook.y * 0.49)).rg;\nbookMask = bm.r;\nbookGilt = clamp(bm.g - bm.r, 0.0, 1.0);",
       )
       .replace("#include <color_fragment>", "#ifdef USE_COLOR\ndiffuseColor.rgb *= mix(vec3(1.0), vColor.rgb, bookMask);\n#endif");
   };
@@ -1226,15 +1256,138 @@ function patchShade(mat, inner, outer) {
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvShade = aShade;\nvOn = aK;");
     s.fragmentShader = s.fragmentShader
       .replace("#include <common>", "#include <common>\nuniform vec3 uInner;\nuniform vec3 uOuter;\nvarying vec2 vShade;\nvarying float vOn;")
-      .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.72, 0.6), vShade.x);")
+      .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb * 0.45, vec3(0.78, 0.72, 0.6), vShade.x);")
       .replace(
         "#include <emissivemap_fragment>",
-        "#include <emissivemap_fragment>\ntotalEmissiveRadiance += mix(uOuter * (0.3 + 0.7 * vShade.y), uInner * vShade.y, vShade.x) * vOn;",
+        "#include <emissivemap_fragment>\nfloat shF = abs(dot(normal, vViewPosition * inversesqrt(max(dot(vViewPosition, vViewPosition), 1e-8))));\ntotalEmissiveRadiance += mix(uOuter * (0.12 + 1.5 * vShade.y * vShade.y) * (0.45 + 0.9 * shF * shF), uInner * vShade.y, vShade.x) * vOn;",
       )
       // the table's fill light hangs just above the shades; its highlight on the
       // glossy glass is capped so it stays a glint instead of a flare
       .replace("#include <lights_fragment_end>", "#include <lights_fragment_end>\nreflectedLight.directSpecular = min(reflectedLight.directSpecular, vec3(0.45));");
   };
+}
+
+/** Chain a shader patch onto a material, with its own program cache key. */
+let patched = 0;
+function patch(mat, fn) {
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = (s, r) => {
+    prev.call(mat, s, r);
+    fn(s);
+  };
+  const k = `library-${patched++}`;
+  mat.customProgramCacheKey = () => k;
+}
+
+/**
+ * Light from the fixtures that never switch off (the pendants under the
+ * gallery, the door's passage), worked out once per vertex or per book in
+ * `warmAt` and added as diffuse light: bounce that costs one varying.
+ */
+function patchWarm(mat) {
+  patch(mat, (s) => {
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute float aWarm;\nvarying float vWarm;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvWarm = aWarm;");
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vWarm;")
+      .replace("#include <lights_fragment_maps>", "#include <lights_fragment_maps>\nirradiance += vec3(1.0, 0.55, 0.26) * max(vWarm, 0.0);");
+  });
+}
+
+const PEND = { xs: [-9.6, -6.875, -4.125, -1.375, 1.375, 4.125, 6.875, 9.6], y: 2.62, z: 5.2 };
+
+function warmAt(x, y, z, nx, ny, nz) {
+  let e = 0;
+  if (y < GAL.under + 0.02)
+    for (const px of PEND.xs) {
+      const dx = px - x;
+      const dy = PEND.y - y;
+      const dz = PEND.z - z;
+      const d2 = Math.max(0.09, dx * dx + dy * dy + dz * dz);
+      if (d2 > 30) continue;
+      const cos = (nx * dx + ny * dy + nz * dz) / Math.sqrt(d2);
+      e += (1.5 * Math.max(0, cos * 0.75 + 0.25) * (1 - d2 / 30) ** 2) / d2;
+    }
+  // the passage: only what can see through the door's opening
+  const lx = -HX - 1.6;
+  const dx = lx - x;
+  if (dx < -0.3) {
+    const dy = 2.1 - y;
+    const dz = DOOR.z - z;
+    const k = (-HX - x) / dx;
+    const open = smooth(DOOR.half + 0.2, DOOR.half - 0.3, Math.abs(z + dz * k - DOOR.z)) * smooth(DOOR.spring + 1.0, DOOR.spring, y + dy * k);
+    const d2 = dx * dx + dy * dy + dz * dz;
+    const cos = (nx * dx + ny * dy + nz * dz) / Math.sqrt(d2);
+    e += (20 * open * Math.max(0, cos * 0.8 + 0.2) * (-dx / Math.sqrt(d2)) ** 2) / (d2 + 4);
+  }
+  return e;
+}
+
+/** Bake `warmAt` into a geometry in world space. */
+function bakeWarm(g) {
+  const p = g.attributes.position;
+  const n = g.attributes.normal;
+  const a = new Float32Array(p.count);
+  for (let i = 0; i < p.count; i++) a[i] = warmAt(p.getX(i), p.getY(i), p.getZ(i), n.getX(i), n.getY(i), n.getZ(i));
+  g.setAttribute("aWarm", new THREE.BufferAttribute(a, 1));
+  return g;
+}
+
+/**
+ * What a polished level surface mirrors: the four tall windows, the door's
+ * passage and the chandeliers, found by following the mirrored ray to the
+ * north wall, the west wall and each chandelier. The blur grows with the
+ * distance the ray travels, and Fresnel keeps it to glancing views.
+ */
+function patchMirror(mat, rough, gain) {
+  patch(mat, (s) => {
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vWp;")
+      .replace("#include <fog_vertex>", "#include <fog_vertex>\nvWp = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", `#include <common>
+        varying vec3 vWp;
+        vec3 hallMirror(vec3 P, vec3 R, float rough) {
+          vec3 c = vec3(0.0);
+          if (R.z < -0.02) {
+            float t = (${(-HZ - 0.42).toFixed(2)} - P.z) / R.z;
+            vec3 h = P + R * t;
+            float w = 0.04 + rough * t;
+            float dx = abs(mod(h.x + 11.0, 5.5) - 2.75);
+            float d = max(h.y > 5.0 ? length(vec2(dx, h.y - 5.0)) - 1.0 : dx - 1.0, 1.0 - h.y);
+            c += mix(vec3(0.3, 0.18, 0.14), vec3(0.055, 0.1, 0.25), smoothstep(1.0, 3.0, h.y))
+              * (1.0 - smoothstep(-w, w, d)) * step(abs(h.x), 11.0) * (0.55 + 0.45 * smoothstep(0.0, 0.06 + w, dx));
+          }
+          if (R.x < -0.02) {
+            float t = (-11.0 - P.x) / R.x;
+            vec3 h = P + R * t;
+            float w = 0.04 + rough * t;
+            float dz = abs(h.z - ${DOOR.z.toFixed(1)});
+            float d = h.y > 3.4 ? length(vec2(dz, h.y - 3.4)) - 1.1 : dz - 1.1;
+            c += vec3(1.1, 0.56, 0.2) * (1.0 - smoothstep(-w, w, d));
+          }
+          for (int i = 0; i < 4; i++) {
+            vec3 q = vec3(float(i) * 5.5 - 8.25, 6.05, 0.0) - P;
+            float b = max(dot(q, R), 0.0);
+            vec3 e = q - R * b;
+            float sg = 0.3 + rough * b;
+            c += vec3(2.6, 1.7, 0.9) * exp(-dot(e, e) / (sg * sg)) * 0.09 / (sg * sg);
+          }
+          return c;
+        }`)
+      .replace(
+        "#include <lights_fragment_end>",
+        `#include <lights_fragment_end>
+        {
+          vec3 mv = vWp - cameraPosition;
+          mv *= inversesqrt(max(dot(mv, mv), 1e-8));
+          float mc = clamp(-mv.y, 0.0, 1.0);
+          float mf = 0.04 + 0.96 * pow(1.0 - mc, 5.0);
+          reflectedLight.indirectSpecular += hallMirror(vWp, vec3(mv.x, mc, mv.z), ${rough.toFixed(3)}) * mf * ${gain};
+        }`,
+      );
+  });
 }
 
 /**
@@ -1264,7 +1417,9 @@ function patchPools(mat, n, gain) {
           float s = sin(q.z);
           // 1.0 m along the table, 0.66 m towards the reader, brightest under the shade
           float r = length(vec2(dot(d, vec2(c, -s)) / 0.5, dot(d, vec2(s, c)) / 0.33));
-          irradiance += uPoolColor * q.w * (1.0 - smoothstep(0.62, 1.0, r)) * (0.5 + 0.5 * (1.0 - smoothstep(0.0, 0.7, r)));
+          // a hot core under the shade and a long skirt that reddens as it thins
+          irradiance += uPoolColor * mix(vec3(1.0), vec3(1.0, 0.76, 0.5), smoothstep(0.15, 1.1, r))
+            * q.w * (1.0 - smoothstep(0.55, 1.3, r)) * (0.16 + 0.84 / (1.0 + 3.5 * r * r));
         }`,
       );
   };
@@ -1303,7 +1458,7 @@ function flatMesh(len, wid, sx, sz, cx, y, cz, uvOf, aoOf) {
     col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = aoOf(x, z);
   }
   g.setAttribute("color", new THREE.BufferAttribute(col, 3));
-  return g;
+  return bakeWarm(g);
 }
 
 function buildFloor(kit, S) {
@@ -1313,12 +1468,15 @@ function buildFloor(kit, S) {
     new THREE.MeshStandardMaterial({ map: texParquet(kit, S), vertexColors: true, roughness: 0.4, envMapIntensity: 0.75 }),
   );
   floor.receiveShadow = true;
+  patchWarm(floor.material);
+  patchMirror(floor.material, 0.11, "vColor.r");
   const len = RUG.x1 - RUG.x0;
   const rug = new THREE.Mesh(
     flatMesh(len, 2 * RUG.half, 48, 2, (RUG.x0 + RUG.x1) / 2, 0.008, RUG.z, (x, z) => [(z - RUG.z + RUG.half) / (2 * RUG.half), (x - RUG.x0) / len], (x, z) => 0.45 + 0.55 * floorAO(x, z)),
     new THREE.MeshStandardMaterial({ map: texRug(kit, S), vertexColors: true, roughness: 0.96, envMapIntensity: 0.2 }),
   );
   rug.receiveShadow = true;
+  patchWarm(rug.material);
   return [floor, rug];
 }
 
@@ -1583,6 +1741,7 @@ function bookList(rng, thin) {
   const mats = [];
   const cols = [];
   const vars = [];
+  const warm = [];
   const q = new THREE.Quaternion();
   const qz = new THREE.Quaternion();
   const zAxis = V3(0, 0, 1);
@@ -1604,6 +1763,7 @@ function bookList(rng, thin) {
     col.setHex(hex).multiplyScalar(shade);
     cols.push(col.r, col.g, col.b);
     vars.push(vari);
+    warm.push(warmAt(pos.x + f.n[0] * d * 0.5, v + 0.12, pos.z + f.n[1] * d * 0.5, f.n[0], 0, f.n[1]));
   };
   /** Fill one shelf from u0 to u1 standing on height v, at most maxH tall. */
   const shelf = (f, u0, u1, v, maxH) => {
@@ -1660,7 +1820,7 @@ function bookList(rng, thin) {
       }
     }
   };
-  return { mats, cols, vars, shelf };
+  return { mats, cols, vars, warm, shelf };
 }
 
 /** A four-faced unit book (spine, top, both covers), bottom centre at the origin. */
@@ -1892,6 +2052,13 @@ function buildChandeliers(bins) {
     }
     globe(0.12, x, y - 0.42, 0, id);
   });
+  // pendants under the gallery, between its columns: a rose, a rod, a gallery and a small opal globe
+  for (const x of PEND.xs) {
+    bins.brass.add(new THREE.CylinderGeometry(0.045, 0.06, 0.03, 12), M(x, GAL.under - 0.015, PEND.z));
+    bins.brass.add(new THREE.CylinderGeometry(0.007, 0.007, GAL.under - PEND.y - 0.09, 6), M(x, (GAL.under + PEND.y + 0.03) / 2, PEND.z));
+    bins.brass.add(new THREE.CylinderGeometry(0.03, 0.05, 0.035, 12), M(x, PEND.y + 0.065, PEND.z));
+    globe(0.068, x, PEND.y, PEND.z, 4);
+  }
   return mergeGeometries(globes);
 }
 
@@ -1927,6 +2094,183 @@ function buildClock(map, bins, ironMat) {
   hour.position.z = 0.012;
   minute.position.z = 0.02;
   return { group, hour, minute };
+}
+
+// ------------------------------------------------------------- desk things
+// The library's own things down the middle of each table, outside every
+// reader's working area: a square bottle of ink, the date stamp and its pad,
+// a date-due card in its pocket, two volumes waiting to be shelved, and an
+// enamel desk number in front of each lamp. One mesh, one painted sheet.
+
+const SHEET = 512; // the sheet is laid out on a 512 grid (drawn at twice that on high quality)
+const CELL = {
+  ink: [0, 40, 96, 104], pad: [104, 40, 168, 104], card: [280, 40, 120, 200], pocket: [408, 40, 96, 132],
+  bookA: [0, 250, 150, 208], bookB: [158, 250, 150, 208], num: [316, 250, 32, 22],
+};
+const swatch = (i) => [i * 32 + 8, 8, 16, 16];
+
+function texProps(kit, k) {
+  const serif = '"Fraunces Variable", Georgia, serif';
+  return kit.canvasTexture(SHEET * k, SHEET * k, (ctx) => {
+    ctx.scale(k, k);
+    ctx.fillStyle = "#d9cfb4";
+    ctx.fillRect(0, 0, SHEET, SHEET);
+    ["#0a0e1c", "#14100d", "#7a4a22", "#2c1512", "#20302a", "#d9cfb4", "#5e1a14", "#1b2a46"].forEach((c, i) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(i * 32, 0, 32, 32);
+    });
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const text = (str, x, y, px, colour, weight = 600, gap = 0) => {
+      ctx.font = `${weight} ${px}px ${serif}`;
+      ctx.letterSpacing = `${gap}px`;
+      ctx.fillStyle = colour;
+      ctx.fillText(str, x, y);
+    };
+    const frame = ([x, y, w, h], inset, colour, lw = 1) => {
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = lw;
+      ctx.strokeRect(x + inset, y + inset, w - 2 * inset, h - 2 * inset);
+    };
+    const fill = ([x, y, w, h], colour) => {
+      ctx.fillStyle = colour;
+      ctx.fillRect(x, y, w, h);
+    };
+    // the ink label
+    let c = CELL.ink;
+    fill(c, "#e6dcc0");
+    frame(c, 3, "#1b2a46", 2);
+    frame(c, 7, "#1b2a46", 0.6);
+    text("LAMPLIT", c[0] + 48, c[1] + 20, 9, "#1b2a46", 600, 2);
+    text("Ink", c[0] + 48, c[1] + 47, 34, "#1b2a46", 700);
+    fill([c[0] + 16, c[1] + 68, 64, 1], "#1b2a46");
+    text("BLUE-BLACK", c[0] + 48, c[1] + 78, 8, "#7a2318", 600, 1.5);
+    text("No. 4 · for fine nibs", c[0] + 48, c[1] + 91, 6.5, "#1b2a46", 500);
+    // the stamp pad's lid
+    c = CELL.pad;
+    fill(c, "#20302a");
+    frame(c, 4, "#c9a052", 1.2);
+    ctx.fillStyle = "#e6dcc0";
+    ctx.beginPath();
+    ctx.ellipse(c[0] + 84, c[1] + 52, 62, 34, 0, 0, 6.283);
+    ctx.fill();
+    text("READING ROOM", c[0] + 84, c[1] + 38, 9, "#20302a", 600, 2);
+    text("Stamp Pad", c[0] + 84, c[1] + 54, 19, "#20302a", 700);
+    text("VIOLET · KEEP CLOSED", c[0] + 84, c[1] + 71, 6.5, "#7a2318", 600, 1);
+    // the date-due card
+    c = CELL.card;
+    fill(c, "#e9e0c6");
+    text("DATE DUE", c[0] + 60, c[1] + 15, 11, "#7a2318", 700, 2);
+    ctx.strokeStyle = "rgba(60,80,120,0.55)";
+    ctx.lineWidth = 0.6;
+    for (let y = 28; y < 196; y += 14) {
+      ctx.beginPath();
+      ctx.moveTo(c[0] + 6, c[1] + y);
+      ctx.lineTo(c[0] + 114, c[1] + y);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(c[0] + 60, c[1] + 28);
+    ctx.lineTo(c[0] + 60, c[1] + 196);
+    ctx.stroke();
+    const r = kit.rng("due");
+    ["14 NOV", "02 DEC", "27 DEC", "19 JAN", "08 FEB", "03 MAR", "21 MAR"].forEach((d, i) => {
+      ctx.save();
+      ctx.translate(c[0] + (i % 2 ? 87 : 33) + (r() - 0.5) * 6, c[1] + 36 + i * 14 + (r() - 0.5) * 3);
+      ctx.rotate((r() - 0.5) * 0.16);
+      text(d, 0, 0, 9, i === 6 ? "rgba(150,30,30,0.85)" : `rgba(70,40,120,${(0.5 + r() * 0.4).toFixed(2)})`, 700, 0.5);
+      ctx.restore();
+    });
+    // its pocket
+    c = CELL.pocket;
+    fill(c, "#b3935a");
+    fill([c[0], c[1], c[2], 5], "#9b7c48");
+    text("THE READING ROOM", c[0] + 48, c[1] + 40, 7, "#3a2412", 700, 1);
+    fill([c[0] + 22, c[1] + 48, 52, 0.8], "#3a2412");
+    ["This book is due", "on the last date", "stamped inside."].forEach((l, i) => text(l, c[0] + 48, c[1] + 62 + i * 11, 7.5, "#3a2412", 500));
+    text("QUIET, PLEASE", c[0] + 48, c[1] + 112, 6.5, "#7a2318", 700, 1.5);
+    // two cloth covers
+    [[CELL.bookA, "#5e1a14", ["ANNALS", "OF THE", "TIDES"], "VOL. III"], [CELL.bookB, "#1b2a46", ["A FIELD", "GUIDE TO", "QUIET"], "SECOND EDITION"]].forEach(([b, cloth, title, sub]) => {
+      fill(b, cloth);
+      for (let i = 0; i < 500; i++) fill([b[0] + r() * b[2], b[1] + r() * b[3], 1 + r() * 2, 1], `rgba(${r() < 0.5 ? "0,0,0" : "255,255,255"},${(r() * 0.07).toFixed(3)})`);
+      frame(b, 9, "#c9a052", 1.6);
+      frame(b, 13, "#c9a052", 0.6);
+      title.forEach((l, i) => text(l, b[0] + 75, b[1] + 62 + i * 24, i === 1 ? 11 : 19, "#c9a052", 600, 2));
+      fill([b[0] + 55, b[1] + 136, 40, 1], "#c9a052");
+      text(sub, b[0] + 75, b[1] + 150, 7.5, "#c9a052", 600, 1.5);
+    });
+    // enamel desk numbers
+    for (let i = 0; i < 24; i++) {
+      const [x, y, w, h] = [CELL.num[0] + (i % 6) * 32, CELL.num[1] + Math.floor(i / 6) * 22, 32, 22];
+      fill([x, y, w, h], "#ece3cb");
+      frame([x, y, w, h], 2, "#1b140e", 0.8);
+      text(String(i + 1), x + 16, y + 11.5, 13, "#1b140e", 700);
+    }
+    ctx.letterSpacing = "0px";
+  }, { anisotropy: 8 });
+}
+
+function buildProps(bins, seats, rng, shadow) {
+  const parts = [];
+  /** Add a part; its UVs are squeezed into a cell of the sheet (or one point of a swatch). */
+  const put = (geo, m, [x, y, w, h]) => {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    const uv = g.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (x + uv.getX(i) * w) / SHEET, 1 - (y + (1 - uv.getY(i)) * h) / SHEET);
+    parts.push(g.applyMatrix4(m));
+  };
+  const label = (w, d, m, cell) => put(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), m, cell);
+  const book = (m, cell, cloth) => {
+    for (const y of [0.002, 0.03]) put(new THREE.BoxGeometry(0.152, 0.004, 0.214), mul(m, M(0, y, 0)), swatch(cloth));
+    put(new THREE.BoxGeometry(0.004, 0.032, 0.214), mul(m, M(-0.076, 0.016, 0)), swatch(cloth));
+    put(new THREE.BoxGeometry(0.144, 0.024, 0.204), mul(m, M(0.002, 0.016, 0)), swatch(5));
+    label(0.152, 0.214, mul(m, M(0, 0.0325, 0)), cell);
+  };
+  const handle = [[0, 0.028], [0.011, 0.028], [0.008, 0.042], [0.0075, 0.058], [0.015, 0.072], [0.019, 0.086], [0.015, 0.099], [0, 0.103]].map(([a, b]) => new THREE.Vector2(a, b));
+  const kinds = {
+    ink(m) {
+      put(new RoundedBoxGeometry(0.05, 0.046, 0.05, 2, 0.006), mul(m, M(0, 0.023, 0)), swatch(0));
+      put(new THREE.CylinderGeometry(0.011, 0.02, 0.012, 10), mul(m, M(0, 0.051, 0)), swatch(0));
+      put(new THREE.CylinderGeometry(0.014, 0.014, 0.014, 12), mul(m, M(0, 0.063, 0)), swatch(1));
+      put(new THREE.PlaneGeometry(0.04, 0.036), mul(m, M(0, 0.023, 0.0254)), CELL.ink);
+      shadow(m, 0.11, 0.11, 0.7);
+    },
+    stamp(m) {
+      const pad = mul(m, M(0, 0, 0.02, 0.12));
+      put(new RoundedBoxGeometry(0.112, 0.014, 0.076, 1, 0.003), mul(pad, M(0, 0.007, 0)), swatch(4));
+      label(0.104, 0.068, mul(pad, M(0, 0.0143, 0)), CELL.pad);
+      const st = mul(m, M(0.105, 0, -0.01, -0.5));
+      put(new THREE.BoxGeometry(0.05, 0.008, 0.018), mul(st, M(0, 0.004, 0)), swatch(3));
+      put(new THREE.BoxGeometry(0.054, 0.02, 0.024), mul(st, M(0, 0.018, 0)), swatch(2));
+      put(new THREE.LatheGeometry(handle, 10), st, swatch(2));
+      bins.brass.add(new THREE.CylinderGeometry(0.0125, 0.0125, 0.006, 10), mul(st, M(0, 0.031, 0)));
+      shadow(mul(m, M(0.03, 0, 0.01)), 0.24, 0.14, 0.6);
+    },
+    card(m) {
+      label(0.075, 0.125, mul(m, M(0.004, 0.0009, -0.05, 0.05)), CELL.card);
+      label(0.085, 0.115, mul(m, M(0, 0.0016, 0)), CELL.pocket);
+    },
+    books(m) {
+      book(m, CELL.bookA, 6);
+      book(mul(m, M(0.012, 0.032, -0.008, 0.22)), CELL.bookB, 7);
+      shadow(m, 0.25, 0.3, 0.7);
+    },
+  };
+  // [kind, side of the centre line, z, turn] per table: a different arrangement on each
+  const plan = [
+    [["ink", 1, -2.0, 0.3], ["stamp", -1, -0.72, 0], ["card", 1, -0.2, -0.2], ["books", 1, 0.78, 0.1]],
+    [["books", -1, -2.62, -0.12], ["card", 1, -1.1, 0.15], ["stamp", 1, -0.2, 0.1], ["ink", -1, 0.2, -0.4]],
+    [["stamp", 1, -2.0, -0.1], ["books", -1, -1.6, 0.08], ["ink", 1, -1.08, 0.5], ["card", -1, 0.2, 0.25]],
+  ];
+  plan.forEach((list, t) => {
+    for (const [kind, side, z, turn] of list) kinds[kind](M(TABLE_X[t] + side * 0.085 + (rng() - 0.5) * 0.02, TABLE.top, z + (rng() - 0.5) * 0.04, side * Math.PI / 2 + turn));
+  });
+  seats.forEach((s, i) => {
+    const m = M(s.lamp.position[0] - Math.sin(s.yaw) * 0.095, TABLE.top, s.lamp.position[2] - Math.cos(s.yaw) * 0.095, s.yaw + Math.PI);
+    bins.brass.add(new RoundedBoxGeometry(0.062, 0.004, 0.03, 1, 0.0015), mul(m, M(0, 0.002, 0)));
+    label(0.054, 0.022, mul(m, M(0, 0.0043, 0)), [CELL.num[0] + (i % 6) * 32 + 1, CELL.num[1] + Math.floor(i / 6) * 22 + 1, 30, 20]);
+  });
+  return mergeGeometries(parts);
 }
 
 // -------------------------------------------------------------------- room
@@ -2049,6 +2393,7 @@ export async function buildRoom(kit) {
   const env = buildEnvironment(kit);
 
   // ---- materials
+  const clockTex = await texClock(kit, S / 2); // first: it loads the serif the labels and spines use too
   const oakTex = texOak(kit, S);
   const plasterTex = texPlaster(kit, S / 2);
   const mats = {
@@ -2076,7 +2421,10 @@ export async function buildRoom(kit) {
   ladder(bins, FRAMES.south, 1.8, GAL.y, 0.85, 6.0, CASE_D + 0.03, 3.0);
   const topGeo = buildTables(bins);
   const globeGeo = buildChandeliers(bins);
-  const clockTex = await texClock(kit, S / 2);
+  const seats = makeSeats();
+  const n = seats.length;
+  const propShadows = [];
+  const propGeo = buildProps(bins, seats, kit.rng("props"), (m, w, d, k) => propShadows.push([m.elements[12], m.elements[14], Math.atan2(m.elements[8], m.elements[10]), w, d, k]));
   const clock = buildClock(clockTex, bins, new THREE.MeshStandardMaterial({ color: 0x0d0a08, roughness: 0.4, metalness: 0.5 }));
   clock.group.matrix.decompose(clock.group.position, clock.group.quaternion, clock.group.scale);
   clock.group.matrixAutoUpdate = true;
@@ -2091,14 +2439,17 @@ export async function buildRoom(kit) {
     return m;
   };
   meshOf(bins.plaster.build(hall), mats.plaster);
-  meshOf(bins.oak.build(hall), mats.oak);
+  patchWarm(mats.oak);
+  meshOf(bakeWarm(bins.oak.build(hall)), mats.oak);
   meshOf(bins.iron.build(), mats.iron);
   meshOf(bins.brass.build(), mats.brass, false);
   const sheen = texTopSheen(kit);
   const topMat = new THREE.MeshPhysicalMaterial({ map: texTop(kit, S), roughness: 0.8, roughnessMap: sheen, clearcoat: 1, clearcoatMap: sheen, clearcoatRoughness: 0.3, envMapIntensity: 0.8 });
   const poolAt = patchPools(topMat, ROOM.seats, POOL_GAIN);
+  patchMirror(topMat, 0.04, "mix(0.12, 1.0, material.clearcoat)");
   const tops = meshOf(topGeo, topMat);
   tops.name = "table-tops";
+  meshOf(propGeo, new THREE.MeshStandardMaterial({ map: texProps(kit, high ? 2 : 1), roughness: 0.42, envMapIntensity: 0.7 }), false).name = "desk-things";
 
   // books: one instanced draw
   const bookGeo = bookGeometry();
@@ -2106,6 +2457,8 @@ export async function buildRoom(kit) {
   bookGeo.setAttribute("aVar", new THREE.InstancedBufferAttribute(new Float32Array(books.vars), 1));
   const bookMat = new THREE.MeshStandardMaterial({ map: texBooks(kit, S), roughness: 0.72, envMapIntensity: 0.5 });
   patchBooks(bookMat);
+  patchWarm(bookMat);
+  bookGeo.setAttribute("aWarm", new THREE.InstancedBufferAttribute(new Float32Array(books.warm), 1));
   const bookMesh = new THREE.InstancedMesh(bookGeo, bookMat, nBooks);
   bookMesh.instanceMatrix.array.set(books.mats);
   bookMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(books.cols), 3);
@@ -2125,8 +2478,6 @@ export async function buildRoom(kit) {
   group.add(new THREE.Mesh(globeGeo, globeMat));
 
   // ---- seats, chairs, lamps, pools
-  const seats = makeSeats();
-  const n = seats.length;
   const chairGeo = chairGeometry();
   const chairWood = new THREE.InstancedMesh(chairGeo.wood, new THREE.MeshStandardMaterial({ map: oakTex, vertexColors: true, roughness: 0.5, envMapIntensity: 0.6 }), n);
   const chairSeat = new THREE.InstancedMesh(chairGeo.leather, new THREE.MeshStandardMaterial({ color: PAL.chairLeather, vertexColors: true, roughness: 0.48, envMapIntensity: 0.7 }), n);
@@ -2135,21 +2486,19 @@ export async function buildRoom(kit) {
   const shadeOn = new THREE.InstancedBufferAttribute(new Float32Array(n), 1);
   shadeGeo.setAttribute("aK", shadeOn);
   const shadeMat = new THREE.MeshStandardMaterial({ color: PAL.shade, roughness: 0.07, envMapIntensity: 1.6 });
-  patchShade(shadeMat, new THREE.Color().setRGB(2.0, 1.27, 0.56), new THREE.Color().setRGB(0.008, 0.085, 0.032));
+  patchShade(shadeMat, new THREE.Color().setRGB(2.0, 1.27, 0.56), new THREE.Color().setRGB(0.011, 0.125, 0.046));
   const shades = new THREE.InstancedMesh(shadeGeo, shadeMat, n);
   const plane = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-  // the door's warm spill on the floor (the lamps' pools live in the tops' shader)
-  const poolGeo = plane.clone();
-  poolGeo.setAttribute("aK", new THREE.InstancedBufferAttribute(new Float32Array([0.55]), 1));
-  const pools = new THREE.InstancedMesh(poolGeo, decalMaterial(true, PAL.lamp, 5), 1);
-  const shadowGeo = plane.clone();
+  const shadowGeo = plane;
   const columnsX = [-8.25, -5.5, -2.75, 0, 2.75, 5.5, 8.25];
-  const shadowK = new THREE.InstancedBufferAttribute(new Float32Array(n + columnsX.length).fill(0.5), 1);
+  // contact shadows: chairs, columns, then the lamp bases and the desk things on the tops
+  const nFloor = n + columnsX.length;
+  const shadowK = new THREE.InstancedBufferAttribute(new Float32Array(nFloor + n + propShadows.length).fill(0.5), 1);
   shadowGeo.setAttribute("aK", shadowK);
-  const contact = new THREE.InstancedMesh(shadowGeo, decalMaterial(false, 0x000000, 0.75), n + columnsX.length);
+  const contact = new THREE.InstancedMesh(shadowGeo, decalMaterial(0.75), shadowK.count);
   chairWood.castShadow = chairSeat.castShadow = true;
   chairWood.receiveShadow = chairSeat.receiveShadow = lampBrass.receiveShadow = true;
-  group.add(chairWood, chairSeat, lampBrass, shades, pools, contact);
+  group.add(chairWood, chairSeat, lampBrass, shades, contact);
 
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -2168,8 +2517,13 @@ export async function buildRoom(kit) {
     lampBrass.setMatrixAt(i, m4);
     shades.setMatrixAt(i, m4);
     poolAt[i].set(s.x + fx * 0.36 + rx * 0.07, s.z + fz * 0.36 + rz * 0.07, s.yaw, 0);
+    contact.setMatrixAt(nFloor + i, flat(s.lamp.position[0], TABLE.top + 0.001, s.lamp.position[2], s.yaw, 0.36, 0.25));
+    shadowK.array[nFloor + i] = 0.9;
   });
-  pools.setMatrixAt(0, flat(-HX + 1.7, 0.012, DOOR.z, 0, 3.6, 2.8));
+  propShadows.forEach(([x, z, yaw, w, d, k], i) => {
+    contact.setMatrixAt(nFloor + n + i, flat(x, TABLE.top + 0.001, z, yaw, w, d));
+    shadowK.array[nFloor + n + i] = k;
+  });
   columnsX.forEach((x, i) => contact.setMatrixAt(n + i, flat(x, 0.01, GAL.front + 0.16, 0, 0.6, 0.6)));
 
   // ---- light
@@ -2233,7 +2587,7 @@ export async function buildRoom(kit) {
     dirty = false;
   };
   apply();
-  pools.instanceMatrix.needsUpdate = shades.instanceMatrix.needsUpdate = lampBrass.instanceMatrix.needsUpdate = true;
+  shades.instanceMatrix.needsUpdate = lampBrass.instanceMatrix.needsUpdate = true;
 
   const flick = kit.rng("flicker");
   const ph = [flick() * 6.3, flick() * 6.3, flick() * 6.3];
@@ -2310,6 +2664,8 @@ export async function buildRoom(kit) {
       if (dirty) apply();
       const slow = info.reduced ? 0.3 : 1;
       glassMat.uniforms.uTime.value = t * slow;
+      // the rain comes heavier and lighter over minutes
+      glassMat.uniforms.uRain.value = info.reduced ? 0.9 : 0.82 + 0.13 * Math.sin(t * 0.045 + ph[1]) + 0.05 * Math.sin(t * 0.13 + ph[2]);
       shafts.material.uniforms.uTime.value = t * slow;
       dust.material.uniforms.uTime.value = info.reduced ? 0 : t;
       const cam = info.camera;

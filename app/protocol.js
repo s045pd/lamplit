@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // What a figure looks like, as small integers: the same numbers go over the
 // wire, sit in a socket's attachment on the server and pick the figure's
 // colours and shapes in people.js. Pure, shared by the page and the server.

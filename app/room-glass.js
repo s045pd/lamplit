@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Glasshouse: a café in an old iron-and-glass conservatory on a rainy
 // morning. Rain runs down the curved roof, beads sit and slide on the side
 // panes, soft daylight falls on marble tables, bentwood chairs and a crowd of
@@ -576,6 +576,8 @@ function glassMaterial(out, box, fog, nLamps, hq) {
       uTime: { value: 0 },
       uRain: { value: 1 },
       uDetail: { value: 1 },
+      uBreak: { value: 0 },
+      uSunDir: { value: SUN_DIR.clone().negate() },
       uLamp: { value: Array.from({ length: nLamps }, () => new THREE.Vector4()) },
       uLampColor: { value: new THREE.Color(PAL.lamp).multiplyScalar(2.4) },
       uIron: { value: new THREE.Color(PAL.iron).multiplyScalar(0.22) },
@@ -583,7 +585,7 @@ function glassMaterial(out, box, fog, nLamps, hq) {
       uFogDensity: { value: fog.density },
     },
     vertexShader: /* glsl */ `
-  attribute vec4 aGlass; // u, v (m), kind (0 roof, 1 upright), slope of the roof (sine)
+  attribute vec4 aGlass; // u, v (m), kind (0 roof, 1 upright), slope of the roof (sine) or 1 on the long sides
   varying vec3 vWorld;
   varying vec3 vNormalW;
   varying vec4 vGlass;
@@ -598,8 +600,8 @@ function glassMaterial(out, box, fog, nLamps, hq) {
     fragmentShader: /* glsl */ `
   #include <cube_uv_reflection_fragment>
   uniform sampler2D uOut;
-  uniform vec3 uBoxMin, uBoxMax, uProbe, uLampColor, uIron;
-  uniform float uTime, uRain, uDetail;
+  uniform vec3 uBoxMin, uBoxMax, uProbe, uLampColor, uIron, uSunDir;
+  uniform float uTime, uRain, uDetail, uBreak;
   uniform vec4 uLamp[LAMPS];
   varying vec3 vWorld;
   varying vec3 vNormalW;
@@ -693,6 +695,8 @@ function glassMaterial(out, box, fog, nLamps, hq) {
     float drop;
     float trail;
     float film;
+    float cond = 0.0; // condensation, thick at the sill
+    float wet = 1.0;
     if (roof) {
       float slope = vGlass.w;
       vec4 rv = rivulets(p, t, slope);
@@ -706,6 +710,12 @@ function glassMaterial(out, box, fog, nLamps, hq) {
       float sh = vnoise(sq);
       off += vec2(vnoise(sq + vec2(0.15, 0.0)) - sh, vnoise(sq + vec2(0.0, 0.15)) - sh) * 1.6;
       film = (0.045 + 0.035 * slope) * (0.55 + 0.9 * sh);
+      // the water gathers towards the gutter and runs off in a rippling sheet
+      float gut = smoothstep(5.3, 6.7, p.y);
+      float gs = vnoise(vec2(p.x * 9.0, p.y * 1.6 - t * 1.3));
+      off.x += (gs - 0.5) * 0.9 * gut;
+      film += 0.07 * gut * gs;
+      wet = (0.92 + 0.16 * sh) * (1.0 - 0.12 * gut * gs);
     } else {
       vec2 g = p * 16.0;
       vec3 b = beads(g, t);
@@ -714,6 +724,16 @@ function glassMaterial(out, box, fog, nLamps, hq) {
       drop = max(b.z, r1.z);
       trail = r1.w;
       film = mix(0.11, 0.035, smoothstep(0.8, 1.9, p.y)) * (0.7 + 0.6 * vnoise(p * vec2(3.0, 0.6)));
+      // the room's warm air fogs the cold glass: a ragged band above the
+      // sill and in the corners of each pane, with channels where drips ran
+      float bar = abs(fract(p.x / 0.75 + 0.5) - 0.5) * 0.75;
+      cond = 1.0 - smoothstep(0.66, 0.95 + 0.45 * vnoise(vec2(p.x * 0.9, 3.7)), p.y);
+      cond += 0.4 * vGlass.w * (1.0 - smoothstep(0.0, 0.16, bar)) * (1.0 - smoothstep(1.0, 2.5, p.y));
+      cond *= 0.72 + 0.28 * vnoise(p * vec2(2.1, 5.0));
+      cond *= 1.0 - 0.75 * lens * smoothstep(0.76, 0.9, vnoise(vec2(p.x * 55.0, p.y * 1.2 + 9.0)));
+      cond = clamp(cond, 0.0, 1.0);
+      wet = 1.0 - 0.75 * cond; // a drop on fogged glass is a soft clear spot, not a dark bead
+      cond *= (1.0 - 0.75 * r1.w * uRain) * (1.0 - 0.5 * drop * uRain);
     }
   #if HQ
     float small = 1.0 - smoothstep(0.0015, 0.004, pxc);
@@ -727,12 +747,27 @@ function glassMaterial(out, box, fog, nLamps, hq) {
     drop *= near;
     trail *= near;
     off *= near * mix(0.3, 1.0, lens);
-    float rough = clamp(film * mix(0.6, 1.0, uRain) * (1.0 - 0.7 * trail) - drop * 0.03, 0.012, 0.3);
+    float rough = clamp(max(film * mix(0.6, 1.0, uRain) * (1.0 - 0.7 * trail) - drop * 0.03, cond * 0.3), 0.012, 0.3);
     // through the glass: every drop bends the view
     vec3 bend = Tu * off.x - Tv * off.y;
     vec3 dir = normalize(V - bend * 0.32);
-    vec3 c = garden(vWorld, dir, rough);
-    c *= 1.0 - 0.45 * lens * smoothstep(0.55, 1.0, length(off)) * drop; // the dark rim of each drop
+    vec3 c = garden(vWorld, dir, rough) * (roof ? wet : 1.0);
+    // the weather moves: cloud drifting over, mist along the garden wall,
+    // and now and then the sun finding a thin place in the cloud
+    float upk = smoothstep(0.06, 0.45, dir.y);
+    if (upk > 0.0) {
+      vec2 cq = dir.xz / max(dir.y, 0.2) * 1.4 + t * vec2(0.021, 0.013);
+      float cl = vnoise(cq) * 0.65 + vnoise(cq * 2.7 + 4.1) * 0.35;
+      float sa = max(dot(dir, uSunDir), 0.0);
+      sa *= sa;
+      c = c * (1.0 + upk * (cl - 0.5) * 0.36) + vec3(1.0, 0.93, 0.8) * (uBreak * upk * (0.03 + 0.36 * sa * sa) * (0.6 + 0.8 * cl));
+    }
+    if (!roof) {
+      float mist = (1.0 - smoothstep(0.02, 0.3, abs(dir.y - 0.04))) * vnoise(vec2(dir.x * 3.0 + dir.z * 2.0 + t * 0.03, dir.y * 7.0 - t * 0.011));
+      c = mix(c, vec3(0.55, 0.61, 0.6), 0.24 * mist);
+      c = mix(c, vec3(0.47, 0.52, 0.51) + 0.3 * c, cond * 0.66);
+    }
+    c *= 1.0 - 0.45 * lens * smoothstep(0.55, 1.0, length(off)) * drop * (roof ? 1.0 : wet); // the dark rim of each drop
     if (roof) c *= 1.0 - 0.22 * trail * lens;
     // the room and the lamps reflected, more at grazing angles
     vec3 Nd = normalize(N + bend * 0.7);
@@ -846,17 +881,67 @@ function patchPlant(mat, uTime, trans) {
   };
 }
 
-/** Wear by the counter, wet by the doors, the border band, a tone per tile. */
-function patchFloor(mat) {
+/**
+ * Wear by the counter, wet by the doors, the border band, a tone per tile,
+ * and the sheen of sealed tiles: the bright roof with its ribs and purlins,
+ * the side glass and the lit globes mirrored in the floor, traced against
+ * the house's own shape so they sit right from every seat.
+ */
+function patchFloor(mat, lampU) {
+  const n = lampU.value.length;
   mat.onBeforeCompile = (s) => {
-    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec2 vFloor;").replace("#include <uv_vertex>", "#include <uv_vertex>\nvFloor = position.xz;");
+    s.uniforms.uFLamp = lampU;
+    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec2 vFloor;\nvarying vec3 vFloorW;").replace("#include <uv_vertex>", "#include <uv_vertex>\nvFloor = position.xz;\nvFloorW = (modelMatrix * vec4(position, 1.0)).xyz;");
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", `#include <common>\nvarying vec2 vFloor;\nfloat fWear;\nfloat fWet;\n${HASH}`)
+      .replace("#include <common>", `#include <common>\nvarying vec2 vFloor;\nvarying vec3 vFloorW;\nuniform vec4 uFLamp[${n}];\nfloat fWear;\nfloat fWet;\nfloat fTone;\n${HASH}`)
+      .replace(
+        "#include <opaque_fragment>",
+        `{
+          vec3 Vw = vFloorW - cameraPosition;
+          Vw /= max(length(Vw), 1e-3);
+          float cv = clamp(-Vw.y, 0.0, 1.0);
+          float fk = 1.0 - cv;
+          float fr = 0.06 + 0.94 * fk * fk * fk * fk;
+          vec3 Rr = normalize(vec3(Vw.x, cv + 0.03, Vw.z));
+          // where the mirrored ray meets the roof's arc (a cylinder along x)
+          vec2 o = vec2(${f1(-YC)}, vFloorW.z);
+          float qa = max(dot(Rr.yz, Rr.yz), 1e-4);
+          float qb = dot(o, Rr.yz);
+          float tr = (-qb + sqrt(max(qb * qb - qa * (dot(o, o) - ${f1(R * R)}), 0.0))) / qa;
+          vec3 hit = vFloorW + Rr * tr;
+          vec3 refl;
+          if (hit.y < ${f1(EAVE)}) {
+            // below the eave it meets the upright glass and the plinth instead
+            float sz = Rr.z >= 0.0 ? 1.0 : -1.0;
+            hit = vFloorW + Rr * ((sz * ${f1(HZ)} - vFloorW.z) / (sz * max(abs(Rr.z), 1e-3)));
+            refl = mix(vec3(0.15, 0.19, 0.16), vec3(0.4, 0.45, 0.44), smoothstep(0.8, 3.0, hit.y));
+            refl *= 1.0 - 0.7 * (1.0 - smoothstep(0.02, 0.09, abs(fract(hit.x / 0.75 + 0.5) - 0.5) * 0.75));
+            refl = mix(refl, vec3(0.09, 0.06, 0.05), smoothstep(${f1(PLINTH + 0.12)}, ${f1(PLINTH - 0.04)}, hit.y));
+          } else {
+            float rib = 1.0 - smoothstep(0.03, 0.14, abs(fract(hit.x / 1.5 + 0.5) - 0.5) * 1.5);
+            float az = abs(hit.z);
+            float pur = 1.0 - smoothstep(0.03, 0.13, min(az, min(abs(az - 2.47), abs(az - 4.44))));
+            refl = vec3(0.64, 0.69, 0.72) * (1.0 - 0.75 * max(rib, 0.8 * pur)) * mix(0.7, 1.0, smoothstep(${f1(EAVE)}, 5.6, hit.y));
+          }
+          refl = mix(refl, vec3(0.1, 0.065, 0.05), smoothstep(${f1(-HX + 0.2)}, ${f1(-HX - 0.7)}, hit.x));
+          for (int k = 0; k < 8; k++) {
+            vec4 L = uFLamp[k < 4 ? k : k + 6]; // not the table lamps: they sit over marble
+            if (L.w < 0.01) continue;
+            vec3 toL = L.xyz - vFloorW;
+            float d2 = max(dot(toL, toL), 1.0);
+            float s2 = 0.008 + 0.01 / d2;
+            refl += vec3(2.1, 1.35, 0.7) * (L.w * min(0.05 / (d2 * s2), 1.5) * exp(-(1.0 - dot(Rr, toL * inversesqrt(d2))) / s2));
+          }
+          outgoingLight += refl * (fr * (0.5 + 0.4 * fTone) * (1.0 - 0.75 * fWear) * mix(1.0, 1.8, fWet) * vColor.r);
+        }
+        #include <opaque_fragment>`,
+      )
       .replace(
         "#include <map_fragment>",
         `#include <map_fragment>
         vec2 tile = floor(vFloor / 0.2);
         float th = hash12(tile);
+        fTone = th;
         diffuseColor.rgb *= (0.9 + 0.14 * th) * (0.82 + 0.3 * vnoise(vFloor * 0.45));
         float dw = min(${f1(HX)} - abs(vFloor.x) - (vFloor.x > 0.0 ? ${f1(WALL)} : 0.0), ${f1(HZ - WALL)} - abs(vFloor.y));
         if (dw < 0.4) diffuseColor.rgb = vec3(0.42, 0.2, 0.13) * (0.85 + 0.25 * th);
@@ -937,6 +1022,87 @@ function smallGlassMaterial(sun) {
   });
 }
 
+/**
+ * Soft shafts for the minutes when the sun finds a thin place in the cloud:
+ * a few sheets lying along the light, fixed in the room, fading where they
+ * turn edge-on or come close to the eye. High quality only.
+ */
+function shaftMaterial(fog) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uBreak: { value: 0 },
+      uAcross: { value: V3(0, 0, 1).cross(SUN_DIR).normalize() },
+      uFogColor: { value: fog.color },
+      uFogDensity: { value: fog.density },
+    },
+    vertexShader: /* glsl */ `
+  attribute vec2 aShaft; // width (m), seed
+  varying vec2 vUv;
+  varying vec2 vShaft;
+  varying vec3 vWorld;
+  void main() {
+    vUv = uv;
+    vShaft = aShaft;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorld = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+    `,
+    fragmentShader: /* glsl */ `
+  uniform float uBreak;
+  uniform vec3 uAcross;
+  varying vec2 vUv;
+  varying vec2 vShaft;
+  varying vec3 vWorld;
+  ${HASH}
+  ${FOG}
+  void main() {
+    vec2 q = clamp(vUv, 0.0, 1.0);
+    vec3 d = vWorld - cameraPosition;
+    float dist = max(length(d), 1e-3);
+    float a = smoothstep(0.0, 0.3, q.x) * (1.0 - smoothstep(0.7, 1.0, q.x)); // soft sides
+    float bx = q.x * vShaft.x * 2.0 + vShaft.y; // a beam per pane, a gap per glazing bar, each its own strength
+    a *= (1.0 - smoothstep(0.2, 0.47, abs(fract(bx) - 0.5))) * (0.25 + 0.75 * hash12(vec2(floor(bx), 3.0)));
+    a *= smoothstep(0.0, 0.3, q.y) * (0.25 + 0.75 * q.y); // thinning towards the floor
+    a *= smoothstep(0.08, 0.5, abs(dot(d / dist, uAcross))) * smoothstep(0.8, 3.0, dist) * (1.0 - fogAmount(vWorld));
+    gl_FragColor = vec4(vec3(1.0, 0.92, 0.78) * (a * uBreak * 0.2), 1.0);
+    #include <colorspace_fragment>
+  }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+}
+
+function buildShafts(kit) {
+  const r = kit.rng("shafts");
+  const pos = [];
+  const uv = [];
+  const sh = [];
+  const up = SUN_DIR.clone().multiplyScalar(-7.4);
+  for (const x0 of [-5.6, -3.2, -0.9, 1.6]) {
+    const zc = (r() - 0.5) * 5 - 1.2;
+    const w = 1.6 + r() * 2.2;
+    const seed = r() * 40;
+    const a = V3(x0, 0.02, zc - w / 2);
+    const b = V3(x0, 0.02, zc + w / 2);
+    const c = b.clone().add(up);
+    const d = a.clone().add(up);
+    for (const [v, s, t] of [[a, 0, 0], [b, 1, 0], [c, 1, 1], [a, 0, 0], [c, 1, 1], [d, 0, 1]]) {
+      pos.push(v.x, v.y, v.z);
+      uv.push(s, t);
+      sh.push(w, seed);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute("aShaft", new THREE.Float32BufferAttribute(sh, 2));
+  return g;
+}
+
 // ---- garden
 
 // The walled garden the glass looks out on. The glass shader projects its
@@ -986,16 +1152,25 @@ function texGround(kit, S) {
 function texIvyWall(kit, S) {
   return kit.canvasTexture(S, S / 2, (ctx, w, h) => {
     const r = kit.rng("ivy");
-    ctx.fillStyle = "#6e4a3a";
+    ctx.fillStyle = "#775444";
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = "rgba(160,150,130,0.5)";
+    ctx.fillStyle = "rgba(176,166,146,0.55)";
     for (let y = 0; y < h; y += h / 36) ctx.fillRect(0, y, w, 1);
-    for (let i = 0; i < 2600; i++) {
+    // ivy in drifts that leave the brick bare in places, then a climbing rose
+    for (let i = 0; i < 3200; i++) {
       const x = r() * w;
-      const y = h * (1 - Math.pow(r(), 0.7) * (0.75 + 0.25 * Math.sin(x * 0.03)));
-      ctx.fillStyle = hsl(95 + r() * 30, 0.32 + r() * 0.2, 0.08 + r() * 0.12);
+      const reach = 0.42 + 0.3 * Math.sin(x * 0.012 + 1) + 0.24 * Math.sin(x * 0.045);
+      const y = h * (1 - Math.pow(r(), 0.7) * clamp01(reach + 0.2));
+      ctx.fillStyle = hsl(92 + r() * 34, 0.3 + r() * 0.22, 0.1 + r() * 0.2);
       ctx.beginPath();
       ctx.ellipse(x, y, 3 + r() * 5, 2 + r() * 4, r() * 3, 0, 6.2832);
+      ctx.fill();
+    }
+    for (let i = 0; i < 150; i++) {
+      const cx = (((i % 3) + 0.5) / 3) * w + (r() - 0.5) * w * 0.14;
+      ctx.fillStyle = hsl(346 + r() * 22, 0.3, 0.66 + r() * 0.16, 0.8);
+      ctx.beginPath();
+      ctx.arc(cx, h * (0.3 + r() * 0.42), 1 + r() * 1.5, 0, 6.2832);
       ctx.fill();
     }
   });
@@ -1066,27 +1241,62 @@ function buildGarden(kit, high) {
   wall(x1 - x0, (x0 + x1) / 2, z0 - 0.2, 0);
   wall(x1 - x0, (x0 + x1) / 2, z1 + 0.2, 0);
   wall(z1 - z0, x1 + 0.2, 0, Math.PI / 2);
-  const leafy = [0x2f4a2c, 0x3a5533, 0x2a4230, 0x44603a].map((c) => lam({ color: c }));
-  // old trees inside the walls, their crowns over the glass
-  for (const [x, z, hgt, rad] of [[-11, 9.2, 8.5, 3.4], [3, 9.6, 9.5, 3.8], [13, -9.2, 8, 3.2], [-3, -9.5, 9, 3.6], [15, 8.4, 7, 2.8], [-19, -9, 8, 3.2], [-6, -9.4, 6, 2.6]]) {
-    put(new THREE.CylinderGeometry(0.22, 0.4, hgt * 0.65, 7), lam({ color: 0x3a3028 }), x, hgt * 0.32, z);
-    for (let k = 0; k < 7; k++) {
-      const a = k * 0.9 + r();
-      put(new THREE.IcosahedronGeometry(rad * (0.45 + r() * 0.3), 1), leafy[k % 4], x + Math.cos(a) * rad * 0.6, hgt * (0.68 + r() * 0.3), z + Math.sin(a) * rad * 0.6);
+  const leafy = [0x2f4a2c, 0x3d5a34, 0x2a4230, 0x4d6a3c, 0x5d7a40, 0x58392c].map((c) => lam({ color: c, flatShading: true }));
+  // foliage is one lumpy mass, turned and stretched: no two the same outline
+  const lumpGeo = new THREE.IcosahedronGeometry(1, 2);
+  const lp = lumpGeo.attributes.position;
+  for (let i = 0; i < lp.count; i++) {
+    const k = 1 + 0.2 * Math.sin(lp.getX(i) * 5.1 + lp.getY(i) * 3.3) + 0.14 * Math.sin(lp.getZ(i) * 7.7 + lp.getY(i) * 4.1 + 1);
+    lp.setXYZ(i, lp.getX(i) * k, lp.getY(i) * k, lp.getZ(i) * k);
+  }
+  const lump = (x, y, z, sx, sy, mat) => {
+    const m = put(lumpGeo, mat, x, y, z);
+    m.scale.set(sx, sy, sx * (0.8 + r() * 0.4));
+    m.rotation.set(r() * 0.5, r() * 6.3, r() * 0.5);
+  };
+  const bark = lam({ color: 0x3a3028 });
+  const tree = (x, z, hgt, rad, tone) => {
+    put(new THREE.CylinderGeometry(0.2, 0.42, hgt * 0.7, 7), bark, x, hgt * 0.35, z);
+    for (let k = 0; k < 11; k++) {
+      const a = k * 2.4 + r();
+      const d = rad * (k < 3 ? 0.2 : 0.42 + r() * 0.35);
+      const s = rad * (0.34 + r() * 0.26);
+      lump(x + Math.cos(a) * d, hgt * (k < 3 ? 0.98 : 0.66 + r() * 0.28), z + Math.sin(a) * d, s, s * 0.78, leafy[tone ?? (k * 7 + ((x + 40) | 0)) % 5]);
+      if (k % 4 === 1) put(new THREE.CylinderGeometry(0.05, 0.09, rad * 0.9, 5), bark, x + Math.cos(a) * d * 0.5, hgt * 0.62, z + Math.sin(a) * d * 0.5).rotation.set(Math.sin(a) * 0.7, 0, -Math.cos(a) * 0.7);
     }
-  }
-  // clipped box balls along the path, shrubs under the walls
-  const box = lam({ color: 0x2c4a26 });
-  for (let i = 0; i < 16; i++) {
-    const x = 10 + (i % 8) * 1.4;
-    const z = (i < 8 ? -1 : 1) * 1.55;
-    put(new THREE.SphereGeometry(0.42 + r() * 0.12, 12, 8), box, x, 0.38, z);
-  }
-  for (let i = 0; i < 56; i++) {
+  };
+  // old trees inside the walls, their crowns over the glass (one a copper beech)
+  for (const [x, z, hgt, rad, tone] of [[-11, 9.2, 8.5, 3.4], [3, 9.6, 9.5, 3.8], [13, -9.2, 8, 3.2, 5], [-3, -9.5, 9, 3.6], [15, 8.4, 7, 2.8], [-19, -9, 8, 3.2], [-6, -9.4, 6, 2.6]]) tree(x, z, hgt, rad, tone);
+  // taller ones beyond the wall, paler with every metre of mist
+  for (let i = 0; i < 16; i++) tree(-27 + i * 3.1 + r() * 1.5, (i % 2 ? -1 : 1) * (13.5 + r() * 5), 6.5 + r() * 3, 3.8 + r() * 1.6, i % 4);
+  // clipped box along the path, shrubs and hydrangeas under the walls
+  for (let i = 0; i < 16; i++) lump(10 + (i % 8) * 1.4, 0.38, (i < 8 ? -1 : 1) * 1.55, 0.4 + r() * 0.1, 0.4, leafy[0]);
+  const heads = [0x9fb2d6, 0xc3a8c8, 0xdcd6c2].map((c) => lam({ color: c }));
+  for (let i = 0; i < 74; i++) {
     const x = mix(-20, 17, r());
-    const z = (r() < 0.5 ? -1 : 1) * (9.5 + r() * 0.8);
-    put(new THREE.SphereGeometry(0.5 + r() * 0.3, 10, 8), leafy[i % 4], x, 0.5, z);
+    const f = r() < 0.5 ? -1 : 1;
+    const z = f * (9.3 + r() * 0.9);
+    const sz = 0.45 + r() * 0.55;
+    lump(x, sz * 0.7, z, sz, sz * (0.7 + r() * 0.5), leafy[i % 5]);
+    if (i % 3 === 0) for (let k = 0; k < 5; k++) lump(x + (r() - 0.5) * sz * 1.3, sz * (0.9 + r() * 0.5), z - f * sz * (0.5 + r() * 0.4), 0.13 + r() * 0.07, 0.11, heads[i % 3]);
   }
+  // path lamps, lit all day in this weather, and the potting shed's window
+  const warm = new THREE.MeshBasicMaterial({ color: new THREE.Color(PAL.lamp).multiplyScalar(3) });
+  const dark = lam({ color: 0x222825 });
+  for (const [x, z] of [[-10.5, 8], [-2, 8], [5.5, 8], [-6.5, -8], [1, -8], [9, -8]]) {
+    put(new THREE.CylinderGeometry(0.045, 0.07, 2.5, 8), dark, x, 1.25, z);
+    put(new THREE.ConeGeometry(0.26, 0.16, 8), dark, x, 2.86, z);
+    put(new THREE.SphereGeometry(0.17, 12, 8), warm, x, 2.64, z);
+    const glow = new THREE.PointLight(PAL.lamp, 7, 7, 2);
+    glow.position.set(x, 2.5, z);
+    s.add(glow);
+  }
+  put(new THREE.BoxGeometry(3.2, 2.1, 1.5), lam({ color: 0xb4c0ae }), 8.2, 1.05, 9.6);
+  const roof = put(new THREE.ConeGeometry(1, 0.8, 4), lam({ color: 0x4a5152 }), 8.2, 2.5, 9.6);
+  roof.scale.set(2.5, 1, 1.35);
+  roof.rotation.y = Math.PI / 4;
+  put(new THREE.BoxGeometry(0.8, 1.7, 0.06), lam({ color: 0x35513f }), 7.4, 0.85, 8.83);
+  put(new THREE.BoxGeometry(0.9, 0.7, 0.06), warm, 8.9, 1.35, 8.83);
   const pm = new THREE.PMREMGenerator(kit.renderer);
   const rt = pm.fromScene(s, 0, 0.1, 160, { size: high ? 512 : 256, position: V3(...PROBE) });
   pm.dispose();
@@ -1150,9 +1360,9 @@ function floorAO(x, z, seats) {
   return k;
 }
 
-function buildFloor(kit, S, seats) {
-  const mat = new THREE.MeshStandardMaterial({ map: texTiles(kit, S), vertexColors: true, roughness: 0.46, envMapIntensity: 0.24 });
-  patchFloor(mat);
+function buildFloor(kit, S, seats, lampU) {
+  const mat = new THREE.MeshStandardMaterial({ map: texTiles(kit, S), vertexColors: true, roughness: 0.46, envMapIntensity: 0.14 });
+  patchFloor(mat, lampU);
   const g = new THREE.PlaneGeometry(2 * HX, 2 * HZ, 180, 110).rotateX(-Math.PI / 2);
   const p = g.attributes.position;
   const col = new Float32Array(p.count * 3);
@@ -1172,7 +1382,7 @@ function buildBrick(bins) {
   const dampAO = (x, y) => mix(0.72, 1, smooth(0, 0.35, y));
   for (const f of [-1, 1]) {
     b.box(2 * HX, PLINTH, WALL, M(0, PLINTH / 2, f * (HZ - WALL / 2)), dampAO);
-    b.box((HZ - DOOR.half), PLINTH, WALL, M(HX - WALL / 2, PLINTH / 2, f * (HZ + DOOR.half) / 2), dampAO);
+    b.box(WALL, PLINTH, HZ - DOOR.half, M(HX - WALL / 2, PLINTH / 2, f * (HZ + DOOR.half) / 2), dampAO);
     bins.marble.box(2 * HX, 0.05, WALL + 0.07, M(0, PLINTH + 0.025, f * (HZ - WALL / 2 + 0.015)));
     bins.marble.box(WALL + 0.07, 0.05, HZ - DOOR.half, M(HX - WALL / 2 + 0.015, PLINTH + 0.025, f * (HZ + DOOR.half) / 2));
   }
@@ -1338,7 +1548,7 @@ function buildGlass() {
     const gl = [];
     for (const [x, y] of [[-HX, PLINTH], [HX, PLINTH], [HX, EAVE], [-HX, EAVE]]) {
       pos.push(x, y, f * HZ);
-      gl.push(x * f, y, 1, 0);
+      gl.push(x * f, y, 1, 1);
     }
     mk(pos, Array(12).fill(0).map((_, i) => (i % 3 === 2 ? -f : 0)), gl, [0, 1, 2, 0, 2, 3]);
   }
@@ -1544,12 +1754,34 @@ function buildCounter(bins, glassParts, rng) {
   }
 }
 
-/** The chalkboard: a drawn cup, a sprig, lines of chalk (no words). */
-function texChalk(kit) {
-  return kit.canvasTexture(512, 320, (ctx, w, h) => {
-    const r = kit.rng("chalk");
+// Everything lettered is drawn on one sheet (1024 x 512) and shares one draw
+// call: the chalkboard menu, a number card per table, three coffee tins and
+// the card by the cake. Cells are [x, y, w, h] in sheet pixels.
+const PRINT = {
+  board: [0, 0, 640, 400],
+  num: (i) => [656 + i * 52, 0, 48, 60],
+  tin: (i) => [656, 72 + i * 100, 360, 92],
+  card: [656, 380, 200, 120],
+};
+const SERIF = '"Fraunces Variable", Georgia, serif';
+const MENU = [["Flat white", "3.4"], ["Filter, bottomless", "2.8"], ["Oat cortado", "3.6"], ["Garden mint tea", "3.0"], ["Lemon drizzle", "3.2"], ["Cardamom bun", "2.9"]];
+const TINS = [["HOUSE No. 4", "dark roast · whole bean", "#5f7f66", "#efe6d2"], ["DECAF", "slow and mellow", "#a65a44", "#f3e7d0"], ["FILTER", "light roast · washed", "#e6dcc4", "#33443a"]];
+
+function texPrint(kit, k) {
+  return kit.canvasTexture(1024 * k, 512 * k, (ctx) => {
+    const r = kit.rng("print");
+    ctx.scale(k, k);
+    ctx.fillStyle = "#efe6d2";
+    ctx.fillRect(0, 0, 1024, 512);
+    // the chalkboard: wiped slate, a drawn cup and sprig, the menu in chalk
     ctx.fillStyle = "#1f2624";
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(0, 0, 640, 400);
+    for (let i = 0; i < 26; i++) {
+      ctx.fillStyle = `rgba(200,206,196,${(0.012 + r() * 0.03).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(r() * 640, r() * 400, 50 + r() * 120, 14 + r() * 30, (r() - 0.5) * 0.8, 0, 6.2832);
+      ctx.fill();
+    }
     ctx.lineCap = "round";
     const draw = (colour, width, path) => {
       ctx.strokeStyle = colour;
@@ -1558,39 +1790,134 @@ function texChalk(kit) {
       path();
       ctx.stroke();
     };
-    draw("rgba(236,236,226,0.85)", 3, () => {
-      ctx.moveTo(60, 120);
-      ctx.lineTo(70, 190);
-      ctx.quadraticCurveTo(100, 210, 130, 190);
-      ctx.lineTo(140, 120);
+    const chalk = "rgba(236,236,226,0.88)";
+    const green = "rgba(160,200,150,0.85)";
+    draw(chalk, 3.4, () => {
+      ctx.moveTo(62, 170);
+      ctx.lineTo(74, 250);
+      ctx.quadraticCurveTo(110, 274, 146, 250);
+      ctx.lineTo(158, 170);
       ctx.closePath();
-      ctx.moveTo(140, 140);
-      ctx.quadraticCurveTo(170, 150, 136, 175);
-      ctx.moveTo(40, 212);
-      ctx.lineTo(160, 212);
-      for (const x of [80, 100, 120]) {
-        ctx.moveTo(x, 108);
-        ctx.bezierCurveTo(x - 12, 92, x + 12, 82, x, 62);
+      ctx.moveTo(158, 192);
+      ctx.quadraticCurveTo(194, 204, 153, 234);
+      ctx.moveTo(38, 276);
+      ctx.lineTo(182, 276);
+      for (const x of [86, 110, 134]) {
+        ctx.moveTo(x, 154);
+        ctx.bezierCurveTo(x - 14, 134, x + 14, 122, x, 98);
       }
     });
-    draw("rgba(160,200,150,0.8)", 3, () => {
-      ctx.moveTo(60, 270);
-      ctx.quadraticCurveTo(110, 240, 170, 262);
-      for (let k = 0; k < 5; k++) {
-        ctx.moveTo(75 + k * 20, 262 - k * 3);
-        ctx.quadraticCurveTo(80 + k * 20, 244 - k * 2, 92 + k * 20, 248 - k * 3);
+    draw(green, 3.2, () => {
+      ctx.moveTo(48, 348);
+      ctx.quadraticCurveTo(110, 312, 184, 338);
+      for (let i = 0; i < 5; i++) {
+        ctx.moveTo(66 + i * 24, 338 - i * 3);
+        ctx.quadraticCurveTo(72 + i * 24, 316 - i * 2, 88 + i * 24, 321 - i * 3);
       }
     });
-    for (let row = 0; row < 7; row++) {
-      const y = 50 + row * 36;
-      const x1 = 370 + r() * 100;
-      draw("rgba(236,236,226,0.7)", 2.2, () => {
-        for (let x = 230; x < x1; x += 2) ctx.lineTo(x, y + Math.sin(x * 0.42 + row) * 3 + Math.sin(x * 0.13) * 2);
-        ctx.moveTo(473, y);
-        ctx.arc(470, y, 3, 0, 6.2832);
-      });
+    ctx.fillStyle = chalk;
+    ctx.textBaseline = "alphabetic";
+    ctx.font = `italic 600 40px ${SERIF}`;
+    ctx.fillText("The Glasshouse", 236, 66);
+    draw(chalk, 2.4, () => {
+      for (let x = 238; x < 600; x += 3) ctx.lineTo(x, 84 + Math.sin(x * 0.11) * 2.2);
+    });
+    MENU.forEach(([name, price], i) => {
+      const y = 132 + i * 38;
+      ctx.font = `500 25px ${SERIF}`;
+      ctx.textAlign = "left";
+      ctx.fillStyle = chalk;
+      ctx.fillText(name, 238, y);
+      const x0 = 250 + ctx.measureText(name).width;
+      ctx.textAlign = "right";
+      ctx.fillText(price, 604, y);
+      ctx.fillStyle = "rgba(236,236,226,0.5)";
+      for (let x = x0; x < 552; x += 11) ctx.fillRect(x, y - 4, 2.4, 2.4);
+    });
+    ctx.textAlign = "left";
+    ctx.fillStyle = green;
+    ctx.font = `italic 500 21px ${SERIF}`;
+    ctx.fillText("quiet tables · stay as long as you like", 238, 374);
+    // chalk skips on the slate's grain
+    ctx.fillStyle = "rgba(31,38,36,0.55)";
+    for (let i = 0; i < 5200; i++) ctx.fillRect(r() * 640, r() * 400, 1 + r() * 1.6, 1 + r());
+    // table numbers: cream cards with a sage rule
+    ctx.textAlign = "center";
+    for (let i = 0; i < 7; i++) {
+      const [x, y, w, h] = PRINT.num(i);
+      ctx.strokeStyle = "#7b957a";
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(x + 3.5, y + 3.5, w - 7, h - 7);
+      ctx.fillStyle = "#7b6a52";
+      ctx.font = `600 7.5px ${SERIF}`;
+      ctx.fillText("T A B L E", x + w / 2, y + 15);
+      ctx.fillStyle = "#24382c";
+      ctx.font = `600 34px ${SERIF}`;
+      ctx.fillText(String(i + 1), x + w / 2, y + 49);
     }
+    // tin labels wrap right round: the name faces the room and the barista
+    TINS.forEach(([name, sub, bg, ink], i) => {
+      const [x, y, w, h] = PRINT.tin(i);
+      ctx.fillStyle = bg;
+      ctx.fillRect(x - 4, y - 4, w + 8, h + 8);
+      ctx.fillStyle = ink;
+      ctx.fillRect(x, y + 9, w, 2);
+      ctx.fillRect(x, y + h - 11, w, 2);
+      for (const u of [0.25, 0.75]) {
+        ctx.font = `700 25px ${SERIF}`;
+        ctx.fillText(name, x + w * u, y + 46);
+        ctx.font = `italic 500 13px ${SERIF}`;
+        ctx.fillText(sub, x + w * u, y + 68);
+        ctx.beginPath();
+        ctx.arc(x + w * ((u + 0.25) % 1), y + h / 2, 5, 0, 6.2832);
+        ctx.fill();
+      }
+    });
+    // the card by the cake stand
+    const [x, y, w, h] = PRINT.card;
+    ctx.strokeStyle = "#a65a44";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 6, y + 6, w - 12, h - 12);
+    ctx.fillStyle = "#24382c";
+    ctx.font = `italic 600 27px ${SERIF}`;
+    ctx.fillText("Lemon drizzle", x + w / 2, y + 54);
+    ctx.fillStyle = "#7b6a52";
+    ctx.font = `500 15px ${SERIF}`;
+    ctx.fillText("baked this morning · 3.2", x + w / 2, y + 86);
   });
+}
+
+/** The lettered things, merged: flat cards face +X before their transform. */
+function buildPrint(bins) {
+  const parts = [];
+  const put = (g, [x, y, w, h], m) => {
+    const uv = g.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (x + uv.getX(i) * w) / 1024, 1 - (y + (1 - uv.getY(i)) * h) / 512);
+    parts.push(g.applyMatrix4(m));
+  };
+  const card = (w, h, cell, m) => put(new THREE.PlaneGeometry(w, h).rotateY(Math.PI / 2), cell, m);
+  card(1.5, 0.94, PRINT.board, M(-HX + 0.025, 1.98, -0.6));
+  // a brass stand and a two-sided number on every table
+  const stand = (i, x, z, ry) => {
+    bins.brass.add(lathe([[0, 0], [0.022, 0], [0.023, 0.005], [0.006, 0.012], [0.003, 0.02], [0.003, 0.075], [0, 0.076]], 12), M(x, TOP, z));
+    bins.brass.box(0.004, 0.006, 0.03, M(x, TOP + 0.076, z, ry));
+    for (const a of [0, Math.PI]) card(0.05, 0.0625, PRINT.num(i), new THREE.Matrix4().multiplyMatrices(M(x, TOP + 0.108, z, ry + a), M(0.0012, 0, 0)));
+  };
+  for (let s = 0; s < 6; s++) stand(s, SMALL.xs[s % 3], (s < 3 ? -1 : 1) * (SMALL.z - 0.27), 0);
+  stand(6, LONG.x + 1.62, 0, Math.PI / 2);
+  // coffee tins on the counter, and the card leaning by the cake
+  const y = COUNTER.h + 0.04;
+  TINS.forEach((_, i) => {
+    const x = COUNTER.x - 0.3 - (i % 2) * 0.05;
+    const z = -1.52 - i * 0.135;
+    put(new THREE.CylinderGeometry(0.052, 0.052, 0.13, 24, 1, true), PRINT.tin(i), M(x, y + 0.065, z));
+    bins.brass.add(lathe([[0.054, 0], [0.055, 0.014], [0.05, 0.018], [0.012, 0.02], [0.012, 0.03], [0.016, 0.036], [0, 0.038]], 20), M(x, y + 0.128, z));
+  });
+  card(0.1, 0.06, PRINT.card, M(COUNTER.x - 0.045, y + 0.032, 1.45, 0, 0, 0.3));
+  bins.brass.box(0.004, 0.05, 0.03, M(COUNTER.x - 0.062, y + 0.022, 1.45, 0, 0, -0.35));
+  const g = mergeGeometries(parts);
+  for (const q of parts) q.dispose();
+  return g;
 }
 
 // ---- plants
@@ -1600,9 +1927,10 @@ function leafGeometry(leaf, rows, cols, fold, curl) {
   const pos = [];
   const uv = [];
   const idx = [];
+  const point = (i) => leaf.hw(i / rows) < 0.01;
   for (let i = 0; i <= rows; i++) {
     const v = i / rows;
-    const hw = Math.max(leaf.hw(v), 0.004);
+    const hw = point(i) ? 0 : leaf.hw(v);
     for (let j = 0; j <= cols; j++) {
       const s = (j / cols) * 2 - 1;
       pos.push(s * hw, fold * Math.abs(s) * hw - curl * v * v, v);
@@ -1612,7 +1940,8 @@ function leafGeometry(leaf, rows, cols, fold, curl) {
   for (let i = 0; i < rows; i++)
     for (let j = 0; j < cols; j++) {
       const a = i * (cols + 1) + j;
-      idx.push(a, a + cols + 1, a + 1, a + 1, a + cols + 1, a + cols + 2);
+      if (!point(i)) idx.push(a, a + cols + 1, a + 1);
+      if (!point(i + 1)) idx.push(a + 1, a + cols + 1, a + cols + 2);
     }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
@@ -1652,7 +1981,8 @@ class Plants {
     this.leaves[kind].push(new THREE.Matrix4().makeBasis(x.multiplyScalar(len * wk), y.multiplyScalar(len), z.multiplyScalar(len)).setPosition(p), col, wind);
   }
   stem(pts, r, wind, tint = GREEN) {
-    const g = this.stems.tube(pts, r, Math.max(6, pts.length * 3), 4, 1, tint);
+    const thin = r < 0.006; // a wiry stalk is three-sided and coarser along its length
+    const g = this.stems.tube(pts, r, thin ? Math.max(5, pts.length * 2) : Math.max(6, pts.length * 3), thin ? 3 : 4, 1, tint);
     this.wind.push(g.attributes.position.count, ...wind);
   }
   pot(x, y, z, r, h) {
@@ -1923,7 +2253,8 @@ export async function buildRoom(kit) {
   const bins = { iron: new Bin(0.5), brick: new Bin(0.9), marble: new Bin(1.2), wood: new Bin(0.8), tile: new Bin(0.6), brass: new Bin(0.3), chrome: new Bin(0.5), props: new Bin(0.5) };
 
   // ---- the house, its furniture and its plants
-  group.add(buildFloor(kit, S, seats));
+  const glassMat = glassMaterial(outside.texture, { min: V3(...GARDEN.min), max: V3(...GARDEN.max), probe: V3(...PROBE) }, fog, lamps.length, high);
+  group.add(buildFloor(kit, S, seats, glassMat.uniforms.uLamp));
   buildBrick(bins);
   buildFrame(bins);
   buildTables(bins);
@@ -1932,9 +2263,9 @@ export async function buildRoom(kit) {
   buildCounter(bins, glassParts, kit.rng("counter"));
   const plants = new Plants(kit);
   plantHouse(plants, bins);
-  const board = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.94).rotateY(Math.PI / 2), new THREE.MeshStandardMaterial({ map: texChalk(kit), roughness: 0.92, envMapIntensity: 0.3 }));
-  board.position.set(-HX + 0.025, 1.98, -0.6);
-  group.add(board);
+  const print = new THREE.Mesh(buildPrint(bins), new THREE.MeshStandardMaterial({ map: texPrint(kit, high ? 1 : 0.5), roughness: 0.86, envMapIntensity: 0.3 }));
+  print.receiveShadow = true;
+  group.add(print);
   for (const [w, h, y, z] of [[0.06, 1.06, 1.98, -1.38], [0.06, 1.06, 1.98, 0.18], [1.62, 0.06, 1.48, -0.6], [1.62, 0.06, 2.48, -0.6]]) bins.wood.box(0.04, h, w === 0.06 ? 0.06 : w, M(-HX + 0.02, y, z), 0.8);
   bins.props.box(0.6, 0.012, 1.2, M(HX - 0.72, 0.006, 0), 1, [0.36, 0.26, 0.16]);
 
@@ -1955,18 +2286,25 @@ export async function buildRoom(kit) {
   meshOf(bins.props.build(), mats.props);
 
   // the glass, the lamps' glow and the clear glass things
-  const glassMat = glassMaterial(outside.texture, { min: V3(...GARDEN.min), max: V3(...GARDEN.max), probe: V3(...PROBE) }, fog, lamps.length, high);
   group.add(new THREE.Mesh(buildGlass(), glassMat));
   const globeMat = globeMaterial(fog, lamps.length);
   group.add(new THREE.Mesh(globeGeo, globeMat));
   const clear = new THREE.Mesh(mergeGeometries(glassParts), smallGlassMaterial(SUN_DIR));
   clear.renderOrder = 2;
   group.add(clear);
+  const shaftMat = high ? shaftMaterial(fog) : null;
+  const shafts = high ? new THREE.Mesh(buildShafts(kit), shaftMat) : null;
+  if (shafts) {
+    shafts.renderOrder = 3;
+    shafts.visible = false;
+    group.add(shafts);
+  }
+  let shaftsOn = true;
 
   // leaves: one instanced draw per shape, all on one material
   const leafMat = new THREE.MeshStandardMaterial({ map: texLeaves(kit, high ? 512 : 256), side: THREE.DoubleSide, roughness: 0.5, envMapIntensity: 0.6 });
   patchPlant(leafMat, uTime, true);
-  const shapes = { fig: leafGeometry(LEAF.fig, 6, 4, 0.35, 0.1), blade: leafGeometry(LEAF.blade, 8, 4, 0.3, 0.14), heart: leafGeometry(LEAF.heart, 4, 4, 0.25, 0.08), pinna: leafGeometry(LEAF.pinna, 3, 2, 0.3, 0.08), palm: leafGeometry(LEAF.pinna, 6, 2, 0.45, 0.32) };
+  const shapes = { fig: leafGeometry(LEAF.fig, 6, 4, 0.35, 0.1), blade: leafGeometry(LEAF.blade, 8, 4, 0.3, 0.14), heart: leafGeometry(LEAF.heart, 4, 2, 0.25, 0.08), pinna: leafGeometry(LEAF.pinna, 3, 2, 0.3, 0.08), palm: leafGeometry(LEAF.pinna, 5, 2, 0.45, 0.32) };
   for (const [kind, list] of Object.entries(plants.leaves)) {
     const count = list.length / 3;
     const geo = shapes[kind];
@@ -2022,6 +2360,13 @@ export async function buildRoom(kit) {
   sun.shadow.bias = -0.0008;
   sun.shadow.normalBias = 0.045;
   sun.shadow.radius = high ? 7 : 4;
+  // nothing in here moves faster than its soft shadow can show, so outside
+  // captures the map is redrawn 15 times a second of stage time, not per frame
+  sun.shadow.autoUpdate = false;
+  sun.shadow.needsUpdate = true;
+  let shadowKey = -1;
+  const dayColor = new THREE.Color(PAL.daylight);
+  const breakColor = new THREE.Color(0xfff0d8);
   const hemi = new THREE.HemisphereLight(0xd4dfe3, 0x6a5a44, 0.12);
   const tableLight = new THREE.PointLight(PAL.lamp, 0, 4.5, 2);
   tableLight.position.set(LONG.x, 1.7, 0);
@@ -2142,12 +2487,27 @@ export async function buildRoom(kit) {
         level[i] = k >= 1 ? target[i] : from[i] + (target[i] - from[i]) * k * k * (3 - 2 * k);
         dirty = true;
       }
+      const key = Math.floor(t * 15);
+      if (info.capture || dirty || key !== shadowKey) sun.shadow.needsUpdate = true;
+      shadowKey = key;
       if (dirty) apply();
       glassMat.uniforms.uTime.value = info.reduced ? t * 0.3 : t;
       uTime.value = info.reduced ? 0 : t;
+      // the cloud thins for a minute or so every three: the key warms and
+      // strengthens, its shadows firm up, and shafts stand in the air
+      const b = info.reduced ? 0.3 : smooth(0.45, 0.95, (0.5 + 0.5 * Math.sin(0.033 * t + 0.26)) * (0.8 + 0.2 * Math.sin(0.0117 * t + 2)));
+      glassMat.uniforms.uBreak.value = b;
+      sun.intensity = 2.9 + 0.8 * b;
+      sun.color.copy(dayColor).lerp(breakColor, 0.6 * b);
+      sun.shadow.radius = mix(high ? 7 : 4, high ? 3.5 : 2.5, b);
+      if (shafts) {
+        shaftMat.uniforms.uBreak.value = b;
+        shafts.visible = shaftsOn && b > 0.02;
+      }
     },
     detail(k) {
       glassMat.uniforms.uDetail.value = k >= 0.5 ? 1 : 0;
+      shaftsOn = k >= 0.5;
     },
     dispose() {
       group.traverse((o) => {

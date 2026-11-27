@@ -1,4 +1,4 @@
-/*! Lamplit 1.0.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit: boot, the frame loop and the visit. It loads a room and the people
 // in it (simulated on the sample build, real on a live host), runs the camera,
 // the focus timer, the sound and the overlays (ui.js), and a seat in VR.
@@ -12,7 +12,7 @@ import { createStage, captureMode, reducedMotion, fontsReady, seeded, hashSeed }
 import { addVrEntry } from "../_shared/xr.js";
 import CONFIG from "./config.js";
 import MODE from "./mode.js";
-import { detectQuality, drawsInSoftware, createRenderer, createPost, makeKit, pickPixelRatio } from "./hall.js";
+import { detectQuality, drawsInSoftware, createRenderer, createPost, createPace, createScaler, makeKit, pickPixelRatio } from "./hall.js";
 import { createSample, SAMPLE_EPOCH } from "./sim.js";
 import * as Timer from "./timer.js";
 import { cleanName, generatedName } from "./names.js";
@@ -119,18 +119,213 @@ function fitFov(fov, aspect, ref = REF_ASPECT) {
   return Math.min(80, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(h / 2) / aspect)));
 }
 
+// A seated visitor's own orbit. The pivot is their figure's head and upper
+// chest, so however they turn the view, they stay in the middle of it.
+const ORBIT = {
+  seat: { rMin: 0.7, rMax: 3.6 }, // "Desk": over the shoulder out to a few metres
+  around: { rMin: 2.2, rMax: 9, r: 4.6, phi: 0.98, fov: 50 }, // "Room": the seat and the room around it
+  head: 0.56, // pivot above the chair's seat
+  lead: 0.12, // and ahead of it (a figure leans over its desk)
+  clear: 0.42, // nearest the camera comes to anyone's head
+  // lowest the camera goes, above the chair's seat: over the lips of the desk
+  // lamps, so a lit shade's opal and bulb never fill the frame (and the bloom)
+  floor: 0.62,
+  eaves: 0.6, // how much of the room's box is cut off along its upper edges
+  drift: 0.025, // rad/s the Room view turns by itself when left alone
+};
+const wrapNear = (a, ref) => a + Math.round((ref - a) / (Math.PI * 2)) * Math.PI * 2;
+
 function createRig(camera) {
   const pose = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 40 };
   const goal = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 40 };
   const offset = { yaw: 0, pitch: 0, dolly: 0, idle: 99 };
   const arm = new THREE.Vector3();
   const sph = new THREE.Spherical();
+  const pivot = new THREE.Vector3();
+  const head = new THREE.Vector3();
+  // theta, phi, r: where the visitor put the view. c*: where it is on its way
+  // there. home: easing to `to` (the seat shot, or the Room view's start).
+  const orb = { on: false, home: false, theta: 0, phi: 1, r: 1, cT: 0, cP: 1, cR: 1, cM: 0, cF: 50, idle: 0, to: { theta: 0, phi: 1, r: 1 } };
   let curves = null;
   let settled = false;
+  let lastAspect = REF_ASPECT;
+  let seatKey = null;
+  let seatShot = null;
+
+  const seated = () => !captureMode && Boolean(rig.seat) && (rig.mode === "seat" || rig.mode === "around");
+
+  /** The room's over-the-shoulder shot of the seat (asked once per seat, not per frame). */
+  function shotOfSeat() {
+    if (seatKey !== rig.seat) {
+      seatKey = rig.seat;
+      seatShot = rig.room.seatView(rig.seat);
+    }
+    return seatShot;
+  }
+
+  function setPivot() {
+    const s = rig.seat;
+    pivot.set(s.x + Math.sin(s.yaw) * ORBIT.lead, s.y + ORBIT.head, s.z + Math.cos(s.yaw) * ORBIT.lead);
+  }
+
+  /** The seat shot as the camera takes it (goal), and as an orbit about the pivot (sph). */
+  function seatGoal(aspect) {
+    const shot = shotOfSeat();
+    goal.pos.fromArray(shot.pos);
+    goal.look.fromArray(shot.look);
+    goal.fov = shot.fov;
+    if (aspect < 0.8) {
+      // A phone's tall frame would fill its lower half with the back of
+      // your own head: step back and up a little, so your figure sits low
+      // in the frame and the desk, the person opposite and the room show.
+      arm.copy(goal.pos).sub(goal.look).setY(0).setLength(0.3);
+      goal.pos.add(arm);
+      goal.pos.y += 0.2;
+      goal.look.y -= 0.12;
+    }
+  }
+
+  function begin() {
+    setPivot();
+    seatGoal(lastAspect);
+    sph.setFromVector3(arm.copy(goal.pos).sub(pivot));
+    orb.theta = orb.cT = sph.theta;
+    orb.phi = orb.cP = sph.phi;
+    orb.r = orb.cR = sph.radius;
+    orb.cM = 0;
+    orb.cF = goal.fov;
+    orb.on = true;
+    orb.home = false;
+  }
+
+  /** Whether furniture, a planter or a wall stands at (x, z) below head height
+   * for a standing visitor. The room's floor plan also keeps people out of the
+   * tables, which the camera may fly over, so anywhere near a desk is clear. */
+  function blocked(v) {
+    const room = rig.room;
+    if (!room.walkable || v.y > 2 || room.walkable(v.x, v.z)) return false;
+    for (const s of room.seats) {
+      const dx = v.x - s.desk[0];
+      const dz = v.z - s.desk[2];
+      if (dx * dx + dz * dz < 1.35 * 1.35) return false;
+    }
+    return true;
+  }
+
+  /** Keep the orbiting camera in the room: out of furniture and walls, out of
+   * other people's heads, inside the room's box, and off the visitor's own
+   * face. A handful of sums a frame; nothing is raycast. */
+  function place(v) {
+    const room = rig.room;
+    const b = room.bounds;
+    if (blocked(v)) {
+      // come in along the line to the pivot until the way is clear
+      let lo = 0;
+      let hi = 1;
+      for (let i = 0; i < 6; i++) {
+        const mid = (lo + hi) / 2;
+        arm.copy(v).sub(pivot).multiplyScalar(mid).add(pivot);
+        if (blocked(arm)) hi = mid;
+        else lo = mid;
+      }
+      v.sub(pivot).multiplyScalar(lo).add(pivot);
+    }
+    for (const s of room.seats) {
+      if (s === rig.seat) continue;
+      head.set(s.x + Math.sin(s.yaw) * ORBIT.lead, s.y + ORBIT.head, s.z + Math.cos(s.yaw) * ORBIT.lead);
+      const d = v.distanceTo(head);
+      if (d >= ORBIT.clear) continue;
+      if (d < 1e-4) v.y += ORBIT.clear;
+      else v.sub(head).multiplyScalar(ORBIT.clear / d).add(head);
+    }
+    v.set(
+      THREE.MathUtils.clamp(v.x, b.min[0], b.max[0]),
+      THREE.MathUtils.clamp(v.y, b.min[1], b.max[1]),
+      THREE.MathUtils.clamp(v.z, b.min[2], b.max[2]),
+    );
+    // a wall close beside the seat (a train window) leaves no room at head
+    // height: rise over the visitor there, far enough up to see their desk
+    const flat = Math.hypot(v.x - pivot.x, v.z - pivot.z);
+    const near = Math.min(0.95, orb.cR * 0.9);
+    if (flat < near) v.y = Math.min(b.max[1], Math.max(v.y, pivot.y + Math.sqrt(near * near - flat * flat)));
+    // The box's upper edges are where a room keeps what hangs from its walls
+    // (luggage racks, a vault's spring, a glass roof's slope): cut them off.
+    const side = Math.min(v.x - b.min[0], b.max[0] - v.x, v.z - b.min[2], b.max[2] - v.z);
+    if (side + b.max[1] - v.y < ORBIT.eaves) v.y = Math.max(b.min[1], b.max[1] - ORBIT.eaves + side);
+  }
+
+  /** One step of the seated orbit: goal becomes the orbit's camera. */
+  function orbit(dt) {
+    const mode = ORBIT[rig.mode];
+    const b = rig.room.bounds;
+    const shotFov = goal.fov;
+    let wT = orb.theta;
+    let wP = orb.phi;
+    let wR = orb.r;
+    let wM = 1;
+    if (orb.home) {
+      if (rig.mode === "seat") {
+        sph.setFromVector3(arm.copy(goal.pos).sub(pivot));
+        orb.to.theta = sph.theta;
+        orb.to.phi = sph.phi;
+        orb.to.r = sph.radius;
+        wM = 0;
+      }
+      wT = orb.to.theta = wrapNear(orb.to.theta, orb.cT);
+      wP = orb.to.phi;
+      wR = orb.to.r;
+    } else {
+      orb.idle += dt;
+      // left alone, the Room view turns about the seat, very slowly
+      if (rig.mode === "around" && !reducedMotion) orb.theta += dt * ORBIT.drift * THREE.MathUtils.smoothstep(orb.idle, 4, 8);
+      orb.r = THREE.MathUtils.clamp(orb.r, mode.rMin, mode.rMax);
+      // never under the floor or through the table top, never above the room
+      const low = Math.max(rig.seat.y + ORBIT.floor, b.min[1]);
+      const lo = Math.max(0.2, Math.acos(THREE.MathUtils.clamp((b.max[1] - pivot.y) / orb.r, -1, 1)));
+      const hi = Math.min(1.75, Math.acos(THREE.MathUtils.clamp((low - pivot.y) / orb.r, -1, 1)));
+      orb.phi = Math.max(lo, Math.min(hi, orb.phi));
+      wT = orb.theta;
+      wP = orb.phi;
+      wR = orb.r;
+    }
+    const k = reducedMotion ? 1 : 1 - Math.exp(-dt * (orb.home ? 3.2 : 10));
+    orb.cT += (wT - orb.cT) * k;
+    orb.cP += (wP - orb.cP) * k;
+    orb.cR += (wR - orb.cR) * k;
+    orb.cM += (wM - orb.cM) * k;
+    orb.cF += ((rig.mode === "around" ? mode.fov : shotFov) - orb.cF) * k;
+    if (orb.home && Math.abs(wT - orb.cT) < 0.004 && Math.abs(wP - orb.cP) < 0.004 && Math.abs(wR - orb.cR) < 0.01 && Math.abs(wM - orb.cM) < 0.01) {
+      orb.home = false;
+      orb.theta = wT;
+      orb.phi = wP;
+      orb.r = wR;
+      orb.idle = 0;
+      if (rig.mode === "seat") {
+        // back on the room's own seat shot, which goal already holds
+        orb.on = false;
+        return;
+      }
+    }
+    goal.look.lerp(pivot, orb.cM);
+    goal.pos.setFromSphericalCoords(orb.cR, orb.cP, orb.cT).add(pivot);
+    place(goal.pos);
+    goal.fov = orb.cF;
+  }
+
   const rig = {
     mode: "drift",
     room: null,
     seat: null,
+    /** The point a seated visitor's view turns about (their head and upper chest). */
+    pivot,
+    /** True while a seated visitor's own view (not the room's seat shot) is up. */
+    get free() {
+      return orb.on;
+    },
+    /** True while the camera is close in on the visitor's own figure. */
+    get close() {
+      return rig.mode === "seat" && (!orb.on || orb.cR < 1.7);
+    },
     setRoom(room) {
       rig.room = room;
       const keys = room.shots.drift;
@@ -141,13 +336,70 @@ function createRig(camera) {
         period: keys.length * 16,
       };
       settled = false;
+      seatKey = null;
+      orb.on = false;
     },
     /** Jump instead of easing on the next frame (a new room, back from VR). */
     snap() {
       settled = false;
     },
-    target(t, aspect) {
+    /**
+     * Choose the view: "seat" (Desk), "around" (Room, for a seated visitor) or
+     * "drift" (the hall's tour). Asking for the view that is already up eases
+     * it back to where it starts.
+     */
+    view(mode) {
+      if (captureMode || !rig.seat || mode === "drift") {
+        rig.mode = mode === "seat" && rig.seat ? "seat" : "drift";
+        orb.on = false;
+        return;
+      }
+      const again = rig.mode === mode;
+      const was = seated();
+      rig.mode = mode;
+      offset.yaw = offset.pitch = offset.dolly = 0;
+      // from the hall, a seated view starts on its own shot, and the camera
+      // eases onto the seat shot by itself
+      if (!was) orb.on = false;
+      if (!was || (mode === "seat" && !orb.on)) return;
+      if (!orb.on) begin();
+      orb.home = true;
+      if (mode === "around") {
+        // pull back from wherever the visitor was looking; again: to the start
+        if (again) {
+          seatGoal(lastAspect);
+          sph.setFromVector3(arm.copy(goal.pos).sub(pivot));
+        }
+        orb.to.theta = again ? sph.theta : orb.cT;
+        orb.to.phi = ORBIT.around.phi;
+        orb.to.r = ORBIT.around.r;
+      }
+    },
+    /** Ease a seated view back to where it starts (double-click, the view's button again). */
+    home() {
+      if (seated() && (orb.on || rig.mode === "around")) rig.view(rig.mode);
+      else if (!seated()) offset.idle = 99; // the hall's look-around starts easing back now
+    },
+    target(t, aspect, dt = 0) {
       const room = rig.room;
+      lastAspect = aspect;
+      if (seated()) {
+        setPivot();
+        seatGoal(aspect);
+        if (rig.mode === "around" && !orb.on) {
+          // straight into the Room view (no Desk view before it)
+          begin();
+          orb.theta = orb.cT;
+          orb.phi = orb.cP = ORBIT.around.phi;
+          orb.r = orb.cR = ORBIT.around.r;
+          orb.cM = 1;
+          orb.cF = ORBIT.around.fov;
+        }
+        if (orb.on) orbit(dt);
+        goal.fov = fitFov(goal.fov, aspect);
+        return goal;
+      }
+      orb.on = false;
       let shot;
       if (rig.mode === "seat" && rig.seat) shot = room.seatView(rig.seat);
       else if (rig.mode === "wide" || rig.mode === "phone") shot = room.shots[rig.mode];
@@ -157,9 +409,7 @@ function createRig(camera) {
         goal.look.copy(V(shot.look));
         goal.fov = shot.fov;
         if (rig.mode === "seat" && aspect < 0.8) {
-          // A phone's tall frame would fill its lower half with the back of
-          // your own head: step back and up a little, so your figure sits low
-          // in the frame and the desk, the person opposite and the room show.
+          // (the phone's seat shot: see seatGoal)
           arm.copy(goal.pos).sub(goal.look).setY(0).setLength(0.3);
           goal.pos.add(arm);
           goal.pos.y += 0.2;
@@ -182,7 +432,7 @@ function createRig(camera) {
         const s = f - Math.floor(f);
         goal.fov = curves.fov[i] + (curves.fov[j] - curves.fov[i]) * (s * s * (3 - 2 * s));
       }
-      // the visitor's own look-around, eased back after a while
+      // the hall's look-around, eased back after a while
       if (offset.yaw || offset.pitch || offset.dolly) {
         arm.copy(goal.pos).sub(goal.look);
         sph.setFromVector3(arm);
@@ -201,14 +451,15 @@ function createRig(camera) {
       return goal;
     },
     update(t, dt, aspect) {
-      const want = rig.target(t, aspect);
+      const want = rig.target(t, aspect, dt);
       if (captureMode || !settled || reducedMotion) {
         pose.pos.copy(want.pos);
         pose.look.copy(want.look);
         pose.fov = want.fov;
         settled = true;
       } else {
-        const k = 1 - Math.exp(-dt * 2.2);
+        // the orbit eases itself, so the camera only has to keep up with it
+        const k = 1 - Math.exp(-dt * (orb.on ? 12 : 2.2));
         pose.pos.lerp(want.pos, k);
         pose.look.lerp(want.look, k);
         pose.fov += (want.fov - pose.fov) * k;
@@ -227,6 +478,22 @@ function createRig(camera) {
       camera.lookAt(pose.look);
     },
     nudge(dyaw, dpitch, ddolly = 0) {
+      if (seated()) {
+        // a seated visitor turns the view about their own figure, and it
+        // stays where they leave it
+        if (!orb.on) begin();
+        if (orb.home) {
+          orb.home = false;
+          orb.theta = orb.cT;
+          orb.phi = orb.cP;
+          orb.r = orb.cR;
+        }
+        orb.theta += dyaw;
+        orb.phi += dpitch;
+        orb.r *= Math.exp(ddolly);
+        orb.idle = 0;
+        return;
+      }
       offset.yaw += dyaw;
       offset.pitch += dpitch;
       offset.dolly = THREE.MathUtils.clamp(offset.dolly + ddolly, -1.2, 1);
@@ -297,6 +564,7 @@ async function boot() {
     mix: { ...CONFIG.mix, ...store.get("mix", {}) },
     lastToast: 0,
     building: null,
+    swapping: false,
   };
   const wantPreset = params.get("preset");
   if (CONFIG.presets.some((p) => p.id === wantPreset)) app.profile.preset = wantPreset;
@@ -331,6 +599,25 @@ async function boot() {
   ui.setSound(false);
   ui.setLabels("near");
   const portrait = (look, size) => app.crowd.portrait?.(look, size) ?? null;
+
+  // The frame cap and adaptive resolution (hall.js). Any input brings the full
+  // frame rate straight back.
+  const pace = createPace();
+  const scaler = createScaler();
+  for (const type of ["pointerdown", "pointermove", "wheel", "keydown", "touchstart"]) addEventListener(type, pace.wake, { passive: true, capture: true });
+
+  // Shadow maps. Each room has one shadow-casting light that never moves, and
+  // what casts is furniture and people who mostly sit still, so the maps are
+  // redrawn a few times a second, and every frame for a moment after someone
+  // arrives, leaves, moves or celebrates (and always in captures and in VR).
+  const SHADOW_HOT = 2.5;
+  const SHADOW_EVERY = 0.1;
+  const shade = { hot: SHADOW_HOT, since: 0 };
+  renderer.shadowMap.autoUpdate = captureMode;
+  const pulse = (id, kind) => {
+    shade.hot = SHADOW_HOT;
+    app.crowd.pulse(id, kind);
+  };
 
   // ------------------------------------------------------------ the room
   async function loadRoom(id) {
@@ -373,12 +660,23 @@ async function boot() {
     ui.setPrivate(app.privateRoom);
     updateCounts();
     if (LIVE) watchLive(id);
-    loader?.classList.add("is-done");
+    // Compile the room's and the figures' programs without blocking (the page
+    // stays live under the cover), then draw one frame there, which uploads
+    // the textures and the shadow map: the room is revealed already warm.
+    if (!captureMode) {
+      app.swapping = true;
+      shade.hot = SHADOW_HOT;
+      await Promise.race([renderer.compileAsync(scene, camera), new Promise((r) => setTimeout(r, 8000))]).catch(() => {});
+      app.swapping = false;
+      scaler.settle();
+    }
     stage.render();
+    loader?.classList.add("is-done");
   }
 
   /** Put a person in the room, or move or update them. */
   function show(person) {
+    shade.hot = SHADOW_HOT;
     const before = app.people.get(person.id);
     app.people.set(person.id, { ...person });
     if (before && before.seat !== person.seat && !occupiedBy(before.seat, person.id)) app.room.setOccupied(before.seat, false);
@@ -391,6 +689,7 @@ async function boot() {
     if (!before) return;
     app.people.delete(id);
     app.crowd.remove(id);
+    shade.hot = SHADOW_HOT;
     if (!occupiedBy(before.seat, id)) app.room.setOccupied(before.seat, false);
     if (ui.personId === id) ui.hidePerson();
   }
@@ -470,7 +769,7 @@ async function boot() {
       for (const p of app.sample?.people ?? []) if (app.people.get(p.id)?.seat !== p.seat) show(p);
       app.me = { id: "me", seat: seat.id, name, look: app.profile.look, flag: null, subject: app.profile.subject, state: "focus", since: now(), plan: preset.focus, me: true };
       show(app.me);
-      app.crowd.pulse("me", "arrive");
+      pulse("me", "arrive");
     }
     app.timer = Timer.start(Timer.createTimer(preset, { longEvery: CONFIG.longEvery }), now());
     app.waitingSince = 0;
@@ -503,8 +802,10 @@ async function boot() {
   }
 
   function setView(v) {
-    rig.mode = v === "desk" && rig.seat && app.seated ? "seat" : "drift";
+    // "desk" again, or "room" again, eases that view back to where it starts
+    rig.view(rig.seat && app.seated ? (v === "desk" ? "seat" : "around") : "drift");
     ui.setView(v);
+    pace.wake();
     stage.render();
   }
 
@@ -539,7 +840,7 @@ async function boot() {
     for (const e of events) {
       if (e.type === "focus-done") {
         app.sound?.chime("focus-done");
-        app.crowd.pulse("me", "done");
+        pulse("me", "done");
         if (app.me && app.live) app.live.done(e.minutes);
         const long = state.phase === "long";
         if (!captureMode) ui.toast(`<b>${e.minutes} minutes</b> done. ${long ? "Time for a long break." : "Take a short break."}`, { tone: "gold" });
@@ -740,7 +1041,7 @@ async function boot() {
     });
     live.on("join", ({ person }) => {
       show(person);
-      app.crowd.pulse(person.id, "arrive");
+      pulse(person.id, "arrive");
       privateCount();
     });
     live.on("leave", ({ id }) => {
@@ -756,7 +1057,7 @@ async function boot() {
       if (p) show({ ...p, seat: m.seat });
     });
     live.on("done", (m) => {
-      app.crowd.pulse(m.id, "done");
+      pulse(m.id, "done");
       const p = app.people.get(m.id);
       if (p && !p.me && now() - app.lastToast > 20000 && m.minutes >= 10) {
         app.lastToast = now();
@@ -764,7 +1065,7 @@ async function boot() {
       }
     });
     live.on("cheer", (m) => {
-      app.crowd.pulse(m.to, `cheer:${m.kind}`);
+      pulse(m.to, `cheer:${m.kind}`);
       const glyph = CONFIG.cheers.find((c) => c.id === m.kind)?.glyph ?? "";
       if (app.me && m.to === app.me.id) {
         const from = app.people.get(m.from);
@@ -897,6 +1198,13 @@ async function boot() {
     again: () => ui.openSetup(app.profile, portrait),
     hall: () => ui.show("hall"),
     view: (v) => setView(v),
+    // arrow keys turn a seated visitor's view, like a drag
+    orbit: ([dx, dy]) => {
+      if (!app.seated) return;
+      rig.nudge(dx * 0.14, dy * 0.09);
+      pace.wake();
+      if (!stage.playing) stage.render();
+    },
     labels: () => {
       const next = { near: "all", all: "none", none: "near" }[ui.labels];
       ui.setLabels(next);
@@ -947,7 +1255,7 @@ async function boot() {
     cheer: (kind) => {
       const id = ui.personId;
       if (!id || !app.seated) return;
-      app.crowd.pulse(id, `cheer:${kind}`);
+      pulse(id, `cheer:${kind}`);
       app.live?.cheer(id, kind);
       const buttons = document.querySelectorAll(".cheer");
       for (const b of buttons) b.disabled = true;
@@ -967,11 +1275,18 @@ async function boot() {
 
   let width = 0;
   let height = 0;
+  let ratio = 1;
   const resize = () => {
     const vv = window.visualViewport;
     width = Math.max(1, Math.round(vv?.width ?? innerWidth));
     height = Math.max(1, Math.round(vv?.height ?? innerHeight));
-    post.setSize(width, height, pickPixelRatio(quality, width, height, soft));
+    ratio = pickPixelRatio(quality, width, height, soft);
+    // adaptive resolution: down to 0.6 of that on laptops (0.7 on phones), and
+    // never under one drawn pixel per CSS pixel (or under where it started)
+    const least = Math.min(ratio, window.devicePixelRatio || 1, 1);
+    scaler.floor = soft || captureMode ? 1 : Math.min(1, Math.max(quality === "high" ? 0.6 : 0.7, least / ratio));
+    scaler.settle();
+    post.setSize(width, height, ratio * scaler.scale, ratio);
     if (!stage.playing) stage.render();
   };
   resize();
@@ -982,12 +1297,14 @@ async function boot() {
   const pointers = new Map();
   let pinch = 0;
   let tap = null;
+  let lastTap = null;
   const ray = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   canvas.addEventListener("pointerdown", (e) => {
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     tap = pointers.size === 1 ? { x: e.clientX, y: e.clientY, at: performance.now() } : null;
+    if (pointers.size > 1) lastTap = null;
   });
   canvas.addEventListener("pointermove", (e) => {
     const p = pointers.get(e.pointerId);
@@ -1012,7 +1329,19 @@ async function boot() {
   const up = (e) => {
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = 0;
-    if (tap && performance.now() - tap.at < 450) pickAt(e.clientX, e.clientY);
+    if (tap && performance.now() - tap.at < 450) {
+      // a second tap in the same place: back to where this view starts
+      const at = performance.now();
+      if (lastTap && at - lastTap.at < 380 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 28) {
+        lastTap = null;
+        ui.hidePerson();
+        rig.home();
+      } else {
+        lastTap = { x: e.clientX, y: e.clientY, at };
+        pickAt(e.clientX, e.clientY);
+      }
+      if (!stage.playing) stage.render();
+    }
     tap = null;
   };
   canvas.addEventListener("pointerup", up);
@@ -1058,18 +1387,18 @@ async function boot() {
         if (e.kind === "swap") {
           hide(e.id);
           show(e.arrive);
-          app.crowd.pulse(e.arrive.id, "arrive");
+          pulse(e.arrive.id, "arrive");
           continue;
         }
         const person = app.sample.people.find((p) => p.id === e.id);
         if (person && e.kind !== "cheer") show(person);
-        if (e.kind === "done") app.crowd.pulse(e.id, "done");
-        else if (e.kind === "cheer") app.crowd.pulse(e.id, `cheer:${e.cheer}`);
+        if (e.kind === "done") pulse(e.id, "done");
+        else if (e.kind === "cheer") pulse(e.id, `cheer:${e.cheer}`);
       }
     }
     if (captureMode && app.timer) tickTimer();
     app.room.update(t, dt, info);
-    app.crowd.hush?.(rig.mode === "seat" && rig.seat && view === camera ? rig.seat.id : -1);
+    app.crowd.hush?.(rig.close && rig.seat && view === camera ? rig.seat.id : -1);
     app.crowd.update(t, dt, at, view);
     if (Math.floor(t / 5) !== lastActivity) {
       lastActivity = Math.floor(t / 5);
@@ -1078,7 +1407,20 @@ async function boot() {
   }
 
   stage.onFrame((t, dt) => {
-    if (vr.on) return;
+    // (a room being swapped in is compiling under the loader: nothing to draw)
+    if (vr.on || app.swapping) return;
+    if (!captureMode && dt > 0) {
+      // the frame cap: the room's clock runs on, this frame is just not drawn
+      dt = pace.tick(dt, app.seated);
+      if (!dt) return;
+      shade.hot -= dt;
+      shade.since += dt;
+      if (shade.hot > 0 || shade.since >= SHADOW_EVERY) {
+        shade.since = 0;
+        renderer.shadowMap.needsUpdate = true;
+      }
+      if (scaler.sample(pace.interval, pace.expected, pace.drawn, pace.slow, post.gpuTime())) post.setSize(width, height, ratio * scaler.scale, ratio);
+    } else renderer.shadowMap.needsUpdate = true; // a frame asked for by name (a seek, a redraw)
     rig.update(t, dt, width / height);
     frame(t, dt);
     if (ui.personId) ui.placePerson(screenOf(ui.personId));
@@ -1155,6 +1497,7 @@ async function boot() {
           },
         ],
         start: () => {
+          renderer.shadowMap.autoUpdate = true;
           vr.on = true;
           vr.t = stage.time;
           if (app.me) {
@@ -1168,6 +1511,7 @@ async function boot() {
           frame(vr.t, dt, view.camera);
         },
         end: () => {
+          renderer.shadowMap.autoUpdate = false;
           vr.on = false;
           if (vr.hidden && app.me) app.crowd.upsert(app.me);
           vr.hidden = null;
@@ -1196,6 +1540,8 @@ async function boot() {
     rig,
     stage,
     post,
+    pace,
+    scaler,
     app,
     actions,
     get room() {
