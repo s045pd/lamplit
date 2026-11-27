@@ -1,14 +1,19 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit deskmates: the little people studying in the rooms.
 //
 // A deskmate is a soft vinyl toy about 1.2 m tall made of rigid parts (head
-// with a drawn face, hair, top, sleeves, mitten hands, legs) plus the desk
-// props of their subject. Every part of every figure is an instance in ONE
+// with a drawn face, hair, top, sleeves, hands, legs) plus the desk props of
+// their subject. A hand is one part too: its fingers are modelled into a few
+// hand shapes (relaxed, flat, on keys, round a pen, round a mug, open) and a
+// pose picks one. Every part of every figure is an instance in ONE
 // BatchedMesh with one material (per-vertex data tells vinyl, fabric, paper and
 // glaze apart): one draw call, plus one per shadow light, however many people
 // sit down. Screens are one instanced mesh, the plates above heads another.
 // Poses are a pure function of the stage time t, the person's seeded rhythm and
 // the t a state or pulse began, solved into arm IK and part matrices.
+// The room's staff (room.staff: a librarian, a steward, a barista) are the same
+// toy in a uniform, in the same batch: they walk a loop of stops on the room's
+// clock and are never people (no id, seat, plate, count or pick).
 
 import * as THREE from "three";
 import { mergeGeometries, mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
@@ -490,8 +495,16 @@ function upperGeo(top, q) {
 	return part(fuse(list), [FLEECE, KNIT, KNIT, COTTON][top]);
 }
 function foreGeo(top, q) {
-	if (top === 3) return part(fuse([pill(BODY.fore, 0.032, 0.029, q)]), SKIN_S); // bare forearm
-	const g = pill(BODY.fore, 0.04, 0.037, q);
+	// a bare forearm narrows to the wrist; the hand's own wrist sits inside its rounded end
+	if (top === 3) return part(fuse([pill(BODY.fore, 0.032, 0.0215, q)]), SKIN_S);
+	// a sleeve ends in a ribbed cuff, closed just past the wrist, that the hand comes out of
+	const pts = [];
+	for (let i = 0; i <= 4; i++) {
+		const a = -PI / 2 + (i / 4) * (PI / 2);
+		pts.push(new THREE.Vector2(cos(a) * 0.04 + 1e-5, sin(a) * 0.04));
+	}
+	for (const [r, y] of [[0.0385, 0.108], [0.0385, 0.113], [0.038, 0.136], [0.0355, 0.146], [0.029, 0.151], [0.018, 0.153], [1e-5, 0.1535]]) pts.push(new THREE.Vector2(r, y));
+	const g = new THREE.LatheGeometry(pts, seg(10, q));
 	warp(g, (v) => {
 		const cuff = sstep(0.11, 0.116, v.y) * (0.004 + 0.0016 * sin(atan2(v.x, v.z) * 26));
 		const r = hypot(v.x, v.z);
@@ -502,16 +515,142 @@ function foreGeo(top, q) {
 	});
 	return part(fuse([g]), { ...(top === 0 ? FLEECE : KNIT), shade: (x, y) => 1 - 0.1 * sstep(0.11, 0.116, y) });
 }
-/** A mitten: fingers along +Y, palm facing -Z, thumb on the +X side for side = 1. */
-function handGeo(side, q) {
-	const body = ell(0.03, 0.041, 0.0175, 0, 0.042, 0, q, 12, 9);
-	warp(body, (v) => {
-		v.x *= 0.88 + 0.16 * sstep(0.01, 0.06, v.y);
-		if (v.z < 0) v.z *= 0.75;
+// ---- hands
+// Hand space: the wrist at the origin, fingers along +Y, the palm facing -Z and
+// the thumb on the +X side (a left hand; the right hand is its mirror). Fingers
+// are not parts of their own: each hand shape below is one more geometry in
+// the batch and a pose picks a shape per hand, so the crowd stays one draw call.
+const REST = 0, FLAT = 1, KEYS = 2, TAP = 3, PEN = 4, CUP = 5, OPEN = 6;
+// knuckle x and y, bone lengths (the straight part of each), radius at the root: index to little finger
+const FINGERS = [
+	[0.0188, 0.0425, [0.013, 0.009, 0.008], 0.0064],
+	[0.0063, 0.0445, [0.0145, 0.0095, 0.0085], 0.0065],
+	[-0.0062, 0.043, [0.013, 0.009, 0.008], 0.0062],
+	[-0.018, 0.0385, [0.0095, 0.007, 0.007], 0.0056],
+];
+// per shape: each finger's curl at its three joints, each finger's splay, then the thumb: root, heading, the way it curls, its two curls
+const SHAPES = [
+	{ f: [[0.22, 0.42, 0.25], [0.3, 0.5, 0.28], [0.38, 0.55, 0.3], [0.45, 0.55, 0.3]], sp: [0.07, 0, -0.06, -0.14], th: [0.0205, 0.0125, -0.0045, 0.62, 0.74, -0.28, -0.45, 0.1, -0.88, 0.12, 0.3] },
+	{ f: [[0.08, 0.16, 0.1], [0.1, 0.17, 0.1], [0.11, 0.18, 0.11], [0.13, 0.2, 0.12]], sp: [0.12, 0.02, -0.08, -0.2], th: [0.0205, 0.0125, -0.0035, 0.8, 0.58, -0.12, -0.5, 0.3, -0.8, 0, 0.15] },
+	{ f: [[0.42, 0.62, 0.35], [0.24, 0.66, 0.36], [0.14, 0.64, 0.36], [0.3, 0.6, 0.35]], sp: [0.1, 0.01, -0.08, -0.18], th: [0.0205, 0.0125, -0.0045, 0.72, 0.62, -0.3, -0.5, 0.3, -0.8, 0.1, 0.3] },
+	{ f: [[0.14, 0.62, 0.35], [0.3, 0.66, 0.36], [0.42, 0.64, 0.36], [0.2, 0.6, 0.35]], sp: [0.1, 0.01, -0.08, -0.18], th: [0.0205, 0.0125, -0.0045, 0.72, 0.62, -0.3, -0.5, 0.3, -0.8, 0.1, 0.3] },
+	{ f: [[0.64, 0.83, 0.3], [0.85, 0.95, 0.4], [1.0, 1.05, 0.5], [1.05, 1.1, 0.5]], sp: [0, 0, -0.03, -0.06], th: [0.0205, 0.0125, -0.0055, 0.44, 0.58, -0.68, -0.6, 0.25, -0.75, 0.33, 0.42] },
+	{ f: [[0.24, 0.4, 0.32], [0.26, 0.4, 0.32], [0.22, 0.38, 0.3], [0.08, 0.3, 0.25]], sp: [0.04, 0, -0.03, -0.07], th: [0.02, 0.012, -0.008, 0.1, -0.36, -0.93, 0, 1, 0, 0, 0.12] },
+	{ f: [[-0.06, 0.08, 0.05], [-0.07, 0.07, 0.05], [-0.06, 0.08, 0.05], [-0.04, 0.1, 0.06]], sp: [0.2, 0.05, -0.1, -0.26], th: [0.0205, 0.0125, -0.003, 0.9, 0.42, -0.08, -0.4, 0.4, -0.8, -0.05, 0.1] },
+];
+// where a shape touches what it holds, in hand space (x for a left hand): the pen's tip and the way its barrel runs, the axis of a held drink
+const PEN_AT = [0.0057, 0.0485, -0.0693, 0.37, -0.21, 0.93];
+const CUP_AT = [0.045, -0.05];
+// fingertips of the arched, the relaxed and the flat hand (y, z, and the slope that keeps a cuff off what they touch), the pinch between thumb and forefinger
+const KEYS_AT = [0.068, -0.0305, 0.46];
+const REST_AT = [0.07, -0.0335, 0.4];
+const FLAT_AT = [0.08, -0.0138, 0.62];
+const PINCH_AT = [0.017, 0.041, -0.036];
+// how the writing hand is held: where its fingers head and its palm faces (x towards the other hand)
+const PEN_F = [0.396, 0.292, 0.871, 0.261, -0.945, 0.198];
+
+/** A finger: a tapering tube from `at` along `dir`, its joints curling towards `to`; bones are [length, the curl before it]. */
+function fingerGeo(at, dir, to, bones, r0, r1, q) {
+	const rs = max(5, round(7 * q));
+	const s = new THREE.Vector3(...dir).normalize();
+	const n = new THREE.Vector3(...to);
+	n.addScaledVector(s, -n.dot(s)).normalize();
+	const x = new THREE.Vector3().crossVectors(s, n);
+	const total = bones.reduce((a, b) => a + b[0], 0);
+	const rings = []; // u, w (in the plane of the curl), heading, radius
+	let ph = bones[0][1];
+	let u = -0.006 * cos(ph);
+	let w = -0.006 * sin(ph);
+	let gone = -0.006;
+	const ring = (k = 1) => rings.push([u, w, ph, mix(r0, r1, max(0, gone) / total) * k]);
+	ring();
+	bones.forEach(([len, curl], i) => {
+		u += cos(ph) * (len + (i ? 0 : 0.006));
+		w += sin(ph) * (len + (i ? 0 : 0.006));
+		gone += len + (i ? 0 : 0.006);
+		const turn = bones[i + 1]?.[1];
+		if (turn === undefined) return;
+		// a knuckle: the tube turns about a point just inside the bend
+		const steps = abs(turn) < 0.12 ? 0 : max(1, round(abs(turn) / (q < 1 ? 0.75 : 0.42)));
+		const rho = mix(r0, r1, gone / total) * 1.12 * (turn < 0 ? -1 : 1);
+		if (q === 1 || !steps) ring(1.05);
+		for (let k = 0; k < steps; k++) {
+			const cu = u - sin(ph) * rho;
+			const cw = w + cos(ph) * rho;
+			ph += turn / steps;
+			u = cu + sin(ph) * rho;
+			w = cw - cos(ph) * rho;
+			ring(1.05);
+		}
 	});
-	const thumb = along(pill(0.022, 0.0105, 0.0095, q, 7), side * 0.02, 0.026, -0.006, side * 0.036, 0.046, -0.012);
-	const wrist = new THREE.CylinderGeometry(0.021, 0.022, 0.026, seg(10, q), 1, true);
-	return part(fuse([body, thumb, wrist]), SKIN_S);
+	// the tip: a dome
+	ring();
+	const r = r1;
+	for (const a of q < 1 ? [0.9] : [0.6, 1.15]) rings.push([u + cos(ph) * r * sin(a), w + sin(ph) * r * sin(a), ph, r * cos(a)]);
+	const pos = [];
+	const idx = [];
+	for (const [ru, rw, rp, rr] of rings)
+		for (let j = 0; j < rs; j++) {
+			const a = (j / rs) * TAU;
+			const cm = sin(a) * rr * 0.9;
+			_v.set(at[0], at[1], at[2]).addScaledVector(s, ru - sin(rp) * cm).addScaledVector(n, rw + cos(rp) * cm).addScaledVector(x, cos(a) * rr);
+			pos.push(_v.x, _v.y, _v.z);
+		}
+	_v.set(at[0], at[1], at[2]).addScaledVector(s, u + cos(ph) * r).addScaledVector(n, w + sin(ph) * r);
+	pos.push(_v.x, _v.y, _v.z);
+	const last = rings.length - 1;
+	for (let i = 0; i < last; i++)
+		for (let j = 0; j < rs; j++) {
+			const a = i * rs + j;
+			const b = i * rs + ((j + 1) % rs);
+			idx.push(a, a + rs, b, b, a + rs, b + rs);
+		}
+	for (let j = 0; j < rs; j++) idx.push(last * rs + j, rings.length * rs, last * rs + ((j + 1) % rs));
+	const g = new THREE.BufferGeometry();
+	g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+	g.setIndex(idx);
+	return g;
+}
+/** The palm: wrist, heel, the pad at the root of the thumb and the row of knuckles, as one skin. */
+function palmGeo(q) {
+	const g = new THREE.SphereGeometry(1, max(9, round(12 * q)), max(7, round(10 * q)));
+	return warp(g, (v) => {
+		const u = Math.asin(clamp(v.y, -1, 1)) / PI + 0.5; // 0 at the wrist end, 1 at the knuckles
+		const a = atan2(v.z, v.x);
+		const c = cos(a);
+		const sn = sin(a);
+		const y = mix(-0.017, 0.0495, u);
+		const cap = sqrt(1 - (1 - min(1, u / 0.09)) ** 2) * sqrt(1 - (1 - min(1, (1 - u) / 0.17)) ** 2);
+		const open = sstep(-0.004, 0.03, y);
+		const thenar = exp(-(((y - 0.015) / 0.014) ** 2)) * max(0, c) ** 1.5;
+		const wide = mix(0.019, 0.0262, open) + 0.0035 * thenar * max(0, c);
+		// the little finger's knuckle sits lower than the others
+		const slope = c < 0 ? 0.0045 * -c * sstep(0.6, 1, u) : 0;
+		const thick = sn > 0 ? mix(0.0135, 0.0096, open) + 0.0012 * sstep(0.028, 0.044, y) : mix(0.0135, 0.0086, open) + 0.0026 * exp(-(((y - 0.009) / 0.01) ** 2)) + 0.006 * thenar * sstep(0, -0.6, sn);
+		v.set(sign(c) * abs(c) ** 0.78 * wide * cap + 0.0004, y - slope, sign(sn) * abs(sn) ** 0.86 * thick * cap);
+	});
+}
+/** A hand in one of the SHAPES (side 1: left). */
+function handGeo(side, q, shape = REST) {
+	const S = SHAPES[shape];
+	const list = [palmGeo(q)];
+	FINGERS.forEach(([x, y, len, r], i) => {
+		const sp = S.sp[i];
+		list.push(fingerGeo([x, y, 0.0006], [sin(sp), cos(sp), 0], [0, 0, -1], len.map((l, k) => [l, S.f[i][k]]), r, r * 0.82, q));
+	});
+	const t = S.th;
+	list.push(fingerGeo([t[0], t[1], t[2]], [t[3], t[4], t[5]], [t[6], t[7], t[8]], [[0.0155, t[9]], [0.0125, t[10]]], 0.0076, 0.0064, q));
+	const g = fuse(list);
+	if (side < 0) {
+		g.scale(-1, 1, 1);
+		const ix = g.index.array;
+		for (let i = 0; i < ix.length; i += 3) {
+			const k = ix[i];
+			ix[i] = ix[i + 2];
+			ix[i + 2] = k;
+		}
+	}
+	return part(g, SKIN_S);
 }
 function lapGeo(q) {
 	const pelvis = ell(0.134, 0.074, 0.118, 0, 0.066, -0.012, q, 14, 9);
@@ -757,6 +896,55 @@ function drinkGeo(i, q) {
 	return mergeGeometries([part(body, { rough: 0.3, coat: 0.55, kind: 0, mapped: true }), part(cap, { rough: 0.45, coat: 0.2, kind: 0, mapped: true })]);
 }
 
+// ---- staff: standing legs, a uniform and the things they work with
+function staffGeo(geo, q) {
+	const tint = (g, o) => part(fuse([g]), { ...o, kind: 1 });
+	const box = (w, h, d, x, y, z, o) => part(new THREE.BoxGeometry(w, h, d).translate(x, y, z), o);
+	const brass = fixed("#c9a25c", 0.3, 0.5);
+	geo.hips = tint(ell(0.132, 0.09, 0.114, 0, 0.045, -0.008, q, 14, 9), DENIM);
+	geo.thigh = tint(pill(0.2, 0.056, 0.05, q).rotateX(PI), DENIM);
+	// waistcoat: the torso's own surface a little larger, open down the front, three brass buttons
+	const open = (v) => mix(0.13, 0.5, sstep(0.4, 0.95, v));
+	const vest = [tint(torsoSurface(q, 0.017, null, open), { rough: 0.8, sheen: 0.5 })];
+	for (let i = 0; i < 3; i++) {
+		torsoAt(0.03, 0.2 + i * 0.09, 0.02, _v);
+		vest.push(part(fuse([ell(0.008, 0.008, 0.005, _v.x, _v.y, _v.z, q, 8, 6)]), brass));
+	}
+	geo.vest = mergeGeometries(vest);
+	// apron: a bib and a skirt in one sheet, hung in front of the torso
+	geo.apron = tint(surface(seg(14, q), seg(12, q), (u, r, o) => {
+		const y = mix(-0.2, 0.27, r);
+		const flare = sstep(0.05, -0.12, y);
+		torsoAt(((u - 0.5) * mix(2.3, 0.9, sstep(0.08, 0.15, y))) / TAU, clamp((y + 0.07) / 0.44, 0.12, 1), 0.02, o);
+		o.set(o.x * (1 + 0.12 * flare), y, o.z + 0.035 * flare);
+	}, false), COTTON);
+	// peaked cap with a brass band
+	const crown = new THREE.CylinderGeometry(0.128, 0.142, 0.07, seg(20, q)).translate(0, 0.18, -0.01);
+	geo.cap = mergeGeometries([tint(mergeGeometries([crown, ell(0.1, 0.007, 0.07, 0, 0.148, 0.12, q, 12, 5)]), { rough: 0.85, sheen: 0.4 }), part(fuse([ring(0.143, 0.006, 0.153, q, 20, 5).translate(0, 0, -0.01)]), brass)]);
+	// things for the hands, each with its grip at the origin
+	geo.cup = tint(new THREE.CylinderGeometry(0.033, 0.027, 0.085, seg(14, q)), { rough: 0.2, coat: 0.7 });
+	geo.cloth = tint(ell(0.045, 0.012, 0.035, 0, 0, -0.012, q, 8, 5), COTTON);
+	geo.can = tint(mergeGeometries([
+		new THREE.CylinderGeometry(0.05, 0.055, 0.1, seg(14, q)).translate(0, -0.085, 0),
+		along(pill(0.13, 0.013, 0.008, q, 6), 0, -0.11, 0.04, 0, -0.02, 0.16),
+		new THREE.TorusGeometry(0.04, 0.007, seg(5, q), seg(10, q), PI).rotateY(PI / 2).translate(0, -0.035, 0),
+	]), { rough: 0.35, coat: 0.4 });
+	geo.tome = mergeGeometries([box(0.14, 0.19, 0.034, 0, 0, 0, { rough: 0.7, kind: 1 }), box(0.134, 0.196, 0.026, 0.006, 0, 0, fixed("#e9dfc8", 0.8, 0))]);
+	geo.board = box(1, 1, 1, 0, -0.5, 0, { rough: 0.85, kind: 1 });
+	// the book trolley: two shelves of books between four posts, a brass handle at each end
+	const oak = fixed("#5a3a22", 0.6, 0.25);
+	const cart = [0.2, 0.5].map((y) => box(0.36, 0.02, 0.6, 0, y, 0, oak));
+	for (const z of [-0.29, 0.29]) {
+		cart.push(box(0.36, 0.022, 0.022, 0, 0.655, z * 1.04, brass));
+		for (const x of [-0.17, 0.17]) cart.push(box(0.025, 0.6, 0.025, x, 0.36, z, oak), part(new THREE.CylinderGeometry(0.045, 0.045, 0.02, seg(10, q)).rotateZ(PI / 2).translate(x, 0.045, z), fixed("#1c1a19", 0.8, 0)));
+	}
+	for (let i = 0; i < 17; i++) {
+		const h = 0.15 + 0.05 * hash(i, 5);
+		cart.push(box(0.2 + 0.07 * hash(i, 6), h, 0.036, 0, (i < 9 ? 0.51 : 0.21) + h / 2, (i % 9) * 0.058 - 0.235, fixed(TOP[(i * 7) % 10], 0.7, 0.1)));
+	}
+	geo.cart = mergeGeometries(cart);
+}
+
 /** Every geometry the batch holds, by name. */
 function buildLibrary(q) {
 	const geo = {
@@ -766,6 +954,7 @@ function buildLibrary(q) {
 		tufts: part(shellGeo(TUFTS, q), HAIR_S),
 		handL: handGeo(1, q),
 		handR: handGeo(-1, q),
+		...Object.fromEntries(SHAPES.slice(1).flatMap((_, i) => [[`handL${i + 1}`, handGeo(1, q, i + 1)], [`handR${i + 1}`, handGeo(-1, q, i + 1)]])),
 		glasses: framesGeo(false, q),
 		round: framesGeo(true, q),
 		phones: phonesGeo(q),
@@ -829,6 +1018,7 @@ function buildLibrary(q) {
 	for (let s = 0; s < 3; s++) geo[`shin${s}`] = shinGeo(s, q);
 	for (let i = 0; i < 8; i++) geo[`book${i}`] = bookGeo(i);
 	for (let i = 0; i < 6; i++) geo[`drink${i}`] = drinkGeo(i, q);
+	staffGeo(geo, q);
 	return { geo, fit };
 }
 
@@ -1533,6 +1723,36 @@ function blendHand(a, side, w, wx, wy, wz, fx, fy, fz, px, py, pz) {
 	a[f + 4] = mix(a[f + 4], py, w);
 	a[f + 5] = mix(a[f + 5], pz, w);
 }
+/** Place a hand by a point of it: (lx, ly, lz) in hand space (lx as on a left hand) goes to c, blended in by w. */
+function reach(a, side, w, cx, cy, cz, fx, fy, fz, px, py, pz, lx, ly, lz) {
+	const fl = hypot(fx, fy, fz) || 1;
+	const yx = fx / fl;
+	const yy = fy / fl;
+	const yz = fz / fl;
+	// the hand's axes as solve() builds them: Y along the fingers, X across the knuckles, Z out of the back of the hand
+	let xx = yz * py - yy * pz;
+	let xy = yx * pz - yz * px;
+	let xz = yy * px - yx * py;
+	const xl = hypot(xx, xy, xz) || 1;
+	xx /= xl;
+	xy /= xl;
+	xz /= xl;
+	lx *= side;
+	blendHand(a, side, w, cx - lx * xx - ly * yx - lz * (xy * yz - xz * yy), cy - lx * xy - ly * yy - lz * (xz * yx - xx * yz), cz - lx * xz - ly * yz - lz * (xx * yy - xy * yx), fx, fy, fz, px, py, pz);
+}
+/** Fingertips on a surface at (cx, cy, cz), the fingers heading (fx, fz) and the wrist held up off it (a sleeve's cuff is wide). */
+function rest(a, side, w, cx, cy, cz, fx, fz, tips = KEYS_AT) {
+	const l = hypot(fx, fz) || 1;
+	reach(a, side, w, cx, cy, cz, fx / l, -tips[2], fz / l, 0, -1, -tips[2], 0, tips[0], tips[1]);
+}
+/** Hands in the lap, fingers over the thighs, wrists short of the desk's edge. */
+function lapHands(a) {
+	rest(a, 1, 1, 0.078, 0.1235, 0.115, -0.1, 1, REST_AT);
+	rest(a, -1, 1, -0.078, 0.1235, 0.115, 0.1, 1, REST_AT);
+}
+// How high the thing a person works on stands: a height, or (negative) the page block of an open book, whose pages rise towards their outer edges.
+const TOPS = { laptop0: 0.012, laptop1: 0.012, tablet: 0.008, bookText: -0.014, bookMusic: -0.01, bookVocab: -0.012, noteNotes: -0.007, noteMaths: -0.007, noteDraft: -0.007 };
+const topAt = (top, lx) => (top >= 0 ? top : 0.008 - top + 0.05 * (abs(lx) - 0.073));
 const _o = [0, 0, 0];
 /** Seat-local point from a prop's local coordinates (pl: { x, y, z, c, s }). */
 function onProp(pl, lx, ly, lz) {
@@ -1562,13 +1782,103 @@ const KITS = [
 ];
 // some people write instead of typing or reading (chosen per person)
 const ALT_KITS = KITS.map((k) => (k.alt ? { ...k, ...k.alt } : k));
-const DRINK_AT = [-0.205, -0.035];
+const DRINK_AT = [-0.232, -0.01]; // clear of the sleeve of the hand that writes
 const TOOLS = new Set(["pen", "pencil", "stylus"]);
 
 // The parts of one figure, in the order their instances are allocated.
 const PARTS = ["lap", "shinL", "shinR", "torso", "head", "hair", "hairB", "eyes", "phones", "scarf", "uaL", "uaR", "faL", "faR", "hL", "hR", "tool", "page", "drink", "p0", "p1", "p2", "p3"];
 const PI_ = Object.fromEntries(PARTS.map((k, i) => [k, i]));
 const NPART = PARTS.length;
+
+// ==== staff
+
+/**
+ * The loop one of a room's staff walks (room.staff[i].route). A stop is
+ * [x, z, facing, act, seconds, how]: go there (how: 0 walk, 1 push the trolley,
+ * 2 carry what the left hand took), turn to `facing` (radians, 0 looks along
+ * +Z, null keeps the heading) and do `act` for `seconds`; the last stop leads
+ * back to the first. Returns { period, home, at(t, o) }: `home` is a time in
+ * the middle of the first stop, and at() fills o with x, z, yaw, stop, act,
+ * u (seconds into the act, negative on the way there), h (its length), how,
+ * next (how they leave), v (walking speed 0..1), d (metres walked this loop)
+ * and cx, cz, cyaw (the trolley). Pure: it reads nothing but its arguments.
+ */
+export function staffPath(route, speed = 0.5, ramp = 0.5, reach = 0.52) {
+	const n = route.length;
+	const legs = [];
+	let T = 0;
+	let D = 0;
+	for (let i = 0; i < n; i++) {
+		const a = route[(i + n - 1) % n];
+		const b = route[i];
+		const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+		const v = Math.min(speed, len / ramp); // a short leg never reaches full speed
+		const walk = len > 1e-6 ? len / v + ramp : 0;
+		legs.push({ t0: T, d0: D, len, v, walk, dir: walk ? Math.atan2(b[0] - a[0], b[1] - a[1]) : null, face: 0, out: 0, park: -1, cart: null });
+		T += walk + b[4];
+		D += len;
+	}
+	// headings (a leg of no length keeps the one before it) and where the trolley was last left
+	for (let k = 0; k < 2 * n; k++) {
+		const i = k % n;
+		const L = legs[i];
+		const P = legs[(i + n - 1) % n];
+		if (!L.walk) L.dir = P.face;
+		L.face = route[i][2] ?? L.dir ?? 0;
+		P.out = L.walk ? L.dir : P.face;
+		L.park = route[i][5] === 1 && L.walk ? i : P.park;
+		if (L.park === i) L.cart = [route[i][0] + reach * Math.sin(L.dir), route[i][1] + reach * Math.cos(L.dir), L.dir];
+	}
+	const turn = (a, b, k) => {
+		const d = b - a - 2 * Math.PI * Math.round((b - a) / (2 * Math.PI));
+		k = k < 0 ? 0 : k > 1 ? 1 : k;
+		return a + d * k * k * (3 - 2 * k);
+	};
+	return {
+		period: T,
+		home: legs[0].walk + route[0][4] / 2,
+		at(t, o) {
+			const tt = t - T * Math.floor(t / T);
+			let i = n - 1;
+			while (i > 0 && legs[i].t0 > tt) i--;
+			const L = legs[i];
+			const a = route[(i + n - 1) % n];
+			const b = route[i];
+			const u = tt - L.t0 - L.walk;
+			o.stop = i;
+			o.act = b[3];
+			o.h = b[4];
+			o.u = u;
+			o.how = b[5] | 0;
+			o.next = route[(i + 1) % n][5] | 0;
+			let park = L.park;
+			if (u < 0) {
+				// ease away, walk, ease in
+				const x = u + L.walk;
+				const s = x < ramp ? (L.v * x * x) / (2 * ramp) : u > -ramp ? L.len - (L.v * u * u) / (2 * ramp) : L.v * (x - ramp / 2);
+				o.x = a[0] + ((b[0] - a[0]) * s) / L.len;
+				o.z = a[1] + ((b[1] - a[1]) * s) / L.len;
+				o.yaw = L.dir;
+				o.v = (Math.min(x, -u, ramp) / ramp) * (L.v / speed);
+				o.d = L.d0 + s;
+				park = o.how === 1 ? -2 : legs[(i + n - 1) % n].park;
+			} else {
+				// turn to the work, and at the end of it towards the next stop
+				const k = Math.min(0.6, b[4] / 2) || 1;
+				o.x = b[0];
+				o.z = b[1];
+				o.yaw = turn(turn(L.dir, L.face, u / k), L.out, (u - b[4]) / k + 1);
+				o.v = 0;
+				o.d = L.d0 + L.len;
+			}
+			const c = park >= 0 ? legs[park].cart : null;
+			o.cx = c ? c[0] : o.x + reach * Math.sin(o.yaw);
+			o.cz = c ? c[1] : o.z + reach * Math.cos(o.yaw);
+			o.cyaw = c ? c[2] : o.yaw;
+			return o;
+		},
+	};
+}
 
 // ==== crowd
 
@@ -1583,6 +1893,7 @@ export function createCrowd(kit, room) {
 	const q = high ? 1 : 0.56;
 	const seats = room.seats;
 	const NSLOT = seats.length + 1; // the extra slot draws portraits
+	const staffDefs = room.staff ?? []; // the room's own crew: slots after the people's, in the same batch
 	const group = new THREE.Group();
 	group.name = "deskmates";
 
@@ -1611,7 +1922,7 @@ export function createCrowd(kit, room) {
 		ni += g.index.count;
 	}
 	const material = crowdMaterial(atlas, high);
-	const batch = new THREE.BatchedMesh(NSLOT * NPART, nv, ni, material);
+	const batch = new THREE.BatchedMesh((NSLOT + staffDefs.length) * NPART, nv, ni, material);
 	batch.perObjectFrustumCulled = false;
 	batch.sortObjects = false;
 	batch.frustumCulled = false;
@@ -1622,6 +1933,21 @@ export function createCrowd(kit, room) {
 		g.dispose();
 	}
 	group.add(batch);
+	// the hand shapes of each side, and where a pen sits in the hand that writes with it
+	const HAND_G = ["L", "R"].map((k) => SHAPES.map((_, i) => G[`hand${k}${i || ""}`]));
+	const penIn = [1, -1].map((side) => {
+		const d = new THREE.Vector3(PEN_AT[3] * side, PEN_AT[4], PEN_AT[5]).normalize();
+		return new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d)).setPosition(PEN_AT[0] * side, PEN_AT[1], PEN_AT[2]);
+	});
+	/** Raise a hand to (x, y, z) by w, swinging out wide of the head on the way up and down. */
+	const raise = (a, side, w, x, y, z, fx, fy, fz, px, py, pz) => {
+		blendHand(a, side, w, x, y, z, fx, fy, fz, px, py, pz);
+		a[side > 0 ? LW : RW] += side * 0.5 * w * (1 - w);
+	};
+	/** Give one hand of a person a shape (REST, KEYS, PEN ...). */
+	const shape = (s, side, g) => {
+		s.grip = side > 0 ? (s.grip & 56) | g : (s.grip & 7) | (g << 3);
+	};
 
 	// ---- screens
 	const screenGeo = new THREE.PlaneGeometry(1, 1);
@@ -1774,7 +2100,7 @@ export function createCrowd(kit, room) {
 
 	// ---- slots: every figure owns NPART instances in the batch
 	const slots = [];
-	for (let i = 0; i < NSLOT; i++) {
+	for (let i = 0; i < NSLOT + staffDefs.length; i++) {
 		const ids = new Int32Array(NPART);
 		for (let k = 0; k < NPART; k++) {
 			ids[k] = batch.addInstance(G.lap);
@@ -1788,7 +2114,7 @@ export function createCrowd(kit, room) {
 			arriveT: null, doneT: null, waveT: null, doneMin: 0, minutes: 0, plateState: 0, plateKey: -1, chipW: 200, nameW: 0, nameA: 0, plateH: 0.1, chip: [0, 0, 0, 0], nameR: [0, 0, 0, 0],
 			pageOn: false, toolRest: new THREE.Matrix4(), drinkRest: new THREE.Matrix4(),
 			drinkInHand: new THREE.Matrix4(), pick: { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: 1, px: 0, py: -1, pz: 0 }, pagePl: null,
-			hairOnTorso: false, phonesFit: new THREE.Vector3(1, 1, 1), params: null,
+			hairOnTorso: false, phonesFit: new THREE.Vector3(1, 1, 1), params: null, grip: 0, gripNow: 0, top: 0,
 		});
 	}
 	const byId = new Map();
@@ -1877,6 +2203,7 @@ export function createCrowd(kit, room) {
 		show(s, "faR", fore, foreC, me);
 		show(s, "hL", "handL", C.skin[L.skin], me);
 		show(s, "hR", "handR", C.skin[L.skin], me);
+		s.gripNow = 0;
 	}
 
 	// ---- the desk: props by subject, placed once per seat or subject change
@@ -1906,6 +2233,7 @@ export function createCrowd(kit, room) {
 		mpl.z = s.D.z + mz;
 		mpl.c = cos(myaw * m);
 		mpl.s = sin(myaw * m);
+		s.top = TOPS[kit.main] ?? 0;
 		kit.props.forEach(([name, x, z, yaw, y], i) => {
 			if (i < 3) placeOnDesk(s, `p${i + 1}`, name, x, z, yaw, y ?? 0);
 		});
@@ -1929,24 +2257,24 @@ export function createCrowd(kit, room) {
 		if (kit.tool) {
 			s.toolRest.copy(placeOnDesk(s, "tool", kit.tool, -0.165, -0.09, -0.6));
 		}
-		// the drink, handle towards the drinking hand
+		// the drink, its handle turned away from the hand that takes it
 		const drink = floor(hash(3, s.seed) * 6);
-		_q.setFromAxisAngle(_y.set(0, 1, 0), m > 0 ? PI * 0.75 : PI * 0.25);
+		_q.setFromAxisAngle(_y.set(0, 1, 0), atan2(-0.87, 0.5 * m));
 		s.drinkRest.compose(_p.set(s.D.x + DRINK_AT[0] * m, s.D.y, s.D.z + DRINK_AT[1]), _q, ONE);
 		show(s, "drink", `drink${drink}`, C.white, 0);
 		put(s, "drink", s.drinkRest, s.seatM);
-		// the grip that picks the drink up, and the drink held in it
-		const hx = -0.7 * m;
+		// the grip that picks the drink up, and the drink held in it: the hand stands
+		// on its near side, thumb up, fingers going round the outside and the thumb round the inside
 		const pk = s.pick;
-		pk.x = s.D.x + DRINK_AT[0] * m + hx * 0.095;
-		pk.y = s.D.y + 0.045;
-		pk.z = s.D.z + DRINK_AT[1] - 0.7 * 0.095;
-		pk.fx = -hx;
-		pk.fy = -0.15;
-		pk.fz = 0.7;
-		pk.px = -0.7;
+		pk.fx = -0.5 * m;
+		pk.fy = 0;
+		pk.fz = 0.87;
+		pk.px = 0.87 * m;
 		pk.py = 0;
-		pk.pz = -0.7 * m;
+		pk.pz = 0.5;
+		pk.x = s.D.x + DRINK_AT[0] * m - CUP_AT[0] * pk.fx + CUP_AT[1] * pk.px;
+		pk.y = s.D.y + 0.05;
+		pk.z = s.D.z + DRINK_AT[1] - CUP_AT[0] * pk.fz + CUP_AT[1] * pk.pz;
 		aim(_m, _p.set(pk.x, pk.y, pk.z), _f.set(pk.fx, pk.fy, pk.fz), _n.set(-pk.px, -pk.py, -pk.pz));
 		s.drinkInHand.copy(_m).invert().multiply(s.drinkRest);
 		// the page that turns while reading
@@ -2034,8 +2362,9 @@ export function createCrowd(kit, room) {
 			for (let k = 0; k < 2; k++) {
 				const side = k ? -1 : 1;
 				const tap = env * max(0, sin(TAU * P.typeHz * t + (side > 0 ? 0 : 2.1) + 1.2 * noise(t * 1.7, s.seed + side)));
-				const o = onProp(pl, side * 0.062 + 0.014 * noise(t * 0.6 + side * 9, s.seed + 7), 0.027 + 0.011 * tap, 0.012 + 0.008 * noise(t * 0.5 + side, s.seed + 8));
-				touch(a, side, o[0], o[1], o[2], -side * 0.18, -0.35, 1, 0, -1, 0.25, 0.05, 0.016);
+				const o = onProp(pl, side * 0.062 + 0.014 * noise(t * 0.6 + side * 9, s.seed + 7), 0.0135 + 0.003 * (1 - tap), 0.012 + 0.008 * noise(t * 0.5 + side, s.seed + 8));
+				rest(a, side, 1, o[0], o[1], o[2], -side * 0.18, 1);
+				shape(s, side, tap > 0.5 ? TAP : KEYS); // two shapes, taken in turn, are the fingers at work
 			}
 			s.face = 0;
 		} else if (act === WRITE || act === DRAW) {
@@ -2047,16 +2376,20 @@ export function createCrowd(kit, room) {
 				const row = li % 7;
 				const sweep = f < 0.84 ? f / 0.84 : 1 - sstep(0.84, 1, f);
 				const lift = f < 0.84 ? 0.002 + 0.003 * abs(sin(TAU * 4.3 * t)) : 0.014 * sin((PI * (f - 0.84)) / 0.16);
-				o = onProp(pl, -m * 0.068 + 0.05 - 0.1 * sweep + 0.003 * sin(t * 27), 0.011 + lift, 0.06 - row * 0.017);
+				const lx = -m * 0.068 + 0.05 - 0.1 * sweep + 0.003 * sin(t * 27);
+				o = onProp(pl, lx, topAt(s.top, lx) + lift, 0.06 - row * 0.017);
 			} else {
 				const lift = 0.012 * sstep(0.7, 0.95, abs(sin(t * 0.45 + P.ph)));
-				o = onProp(pl, 0.05 * sin(t * 0.9 + P.ph) + 0.02 * sin(t * 2.3 + P.ph * 2) - m * 0.02, 0.009 + lift, 0.03 * cos(t * 0.7 + P.ph) + 0.012 * sin(t * 1.9));
+				o = onProp(pl, 0.05 * sin(t * 0.9 + P.ph) + 0.02 * sin(t * 2.3 + P.ph * 2) - m * 0.02, s.top + 0.0005 + lift, 0.03 * cos(t * 0.7 + P.ph) + 0.012 * sin(t * 1.9));
 			}
 			const tx = o[0];
 			a[HY] = clamp(atan2(tx, o[2] - 0.05) * 0.7, -0.45, 0.45);
-			touch(a, sd, o[0], o[1], o[2], -sd * 0.3, -0.75, 0.6, sd * 0.85, -0.5, 0.1, 0.07, 0);
-			const h = onProp(pl, m * 0.085, 0.012, -0.01);
-			touch(a, -sd, h[0], h[1], h[2], sd * 0.4, -0.3, 1, 0, -1, 0.1, 0.05, 0.016);
+			// the pen's tip is the point that is placed; the hand that holds it comes out beside and above
+			reach(a, sd, 1, o[0], o[1], o[2], -sd * PEN_F[0], PEN_F[1], PEN_F[2], -sd * PEN_F[3], PEN_F[4], PEN_F[5], PEN_AT[0], PEN_AT[1], PEN_AT[2]);
+			shape(s, sd, PEN);
+			const h = onProp(pl, m * 0.085, topAt(s.top, 0.085) + 0.001, -0.01);
+			rest(a, -sd, 1, h[0], h[1], h[2], sd * 0.4, 1, FLAT_AT);
+			shape(s, -sd, FLAT);
 			a[LEAN] = 0.2;
 			a[HP] = 0.42;
 			s.hold = 1;
@@ -2067,14 +2400,18 @@ export function createCrowd(kit, room) {
 			a[HY] = 0.13 * sin((TAU * t) / 9 + P.ph) + 0.03 * noise(t * 0.8, s.seed);
 			for (let k = 0; k < 2; k++) {
 				const side = k ? -1 : 1;
-				const o = onProp(pl, side * 0.128, 0.024, -0.045);
-				touch(a, side, o[0], o[1], o[2], -side * 0.5, -0.4, 1, 0, -1, 0.1, 0.045, 0.014);
+				const o = onProp(pl, side * 0.128, topAt(s.top, 0.128) + 0.001, -0.045);
+				rest(a, side, 1, o[0], o[1], o[2], -side * 0.5, 1, FLAT_AT);
+				shape(s, side, FLAT);
 			}
 			const turn = pageTurn(s, t);
 			if (turn >= 0) {
 				const th = 0.05 + (PI - 0.1) * ease(turn);
-				const o = onProp(pl, -0.118 * cos(th), 0.03 + 0.118 * sin(th), -0.035);
-				blendHand(a, -1, win(turn, 0, 1, 0.15), o[0], o[1] - 0.03, o[2] - 0.03, 0.6, 0.2, 1, -0.2, -0.8, 0.1);
+				// the right hand lifts the page by its near corner, from outside the book, and flicks it over
+				const o = onProp(pl, -0.136 * cos(th), 0.025 + 0.136 * sin(th), -0.096);
+				const w = win(turn, 0, 0.34, 0.12);
+				reach(a, -1, w, o[0], o[1], o[2], 0.5, 0.15, 0.85, 0.1, -0.95, 0.2, PINCH_AT[0], PINCH_AT[1], PINCH_AT[2]);
+				if (w > 0.4) shape(s, -1, PEN);
 			}
 			s.face = fract(t / 17 + P.ph) < 0.3 ? 1 : 0;
 		} else {
@@ -2083,7 +2420,8 @@ export function createCrowd(kit, room) {
 			for (let k = 0; k < 2; k++) {
 				const side = k ? -1 : 1;
 				const tap = exp(-7 * fract(b + (side > 0 ? 0.5 : 0)));
-				touch(a, side, s.D.x + side * 0.085, s.D.y + 0.004 + 0.014 * (1 - tap), s.D.z - 0.11, -side * 0.15, -0.4, 1, 0, -1, 0.2, 0.05, 0.016);
+				rest(a, side, 1, s.D.x + side * 0.085, s.D.y + 0.001 + 0.012 * (1 - tap), s.D.z - 0.11, -side * 0.15, 1);
+				shape(s, side, tap > 0.5 ? TAP : KEYS);
 			}
 			a[HP] = 0.4 + 0.035 * exp(-6 * fract(b));
 			a[TWIST] = 0.03 * sin((b * PI) / 2);
@@ -2098,7 +2436,8 @@ export function createCrowd(kit, room) {
 		if (w > 0) {
 			const beat = floor(hash(k, s.seed + 12) * 3);
 			if (beat === 0) {
-				blendHand(a, sd, w, sd * 0.03, 0.37, 0.12, -sd * 0.2, 0.8, 0.45, 0, 0.3, -1);
+				blendHand(a, sd, w, sd * 0.04, 0.355, 0.13, -sd * 0.1, 1, 0.1, -sd * 0.3, 0, -1); // chin on a fist
+				if (w > 0.5) shape(s, sd, PEN);
 				a[HP] = mix(a[HP], 0.02, w);
 				a[HY] = mix(a[HY], 0.28 * sd, w);
 				a[LEAN] = mix(a[LEAN], 0.12, w);
@@ -2134,24 +2473,26 @@ export function createCrowd(kit, room) {
 		a[HR_] = 0.06 * noise(t / 6 + 9, s.seed + 24);
 		a[LEGL] = 0.22 * sin(TAU * 0.62 * t + P.ph);
 		a[LEGR] = 0.22 * sin(TAU * 0.62 * t + P.ph + 2.4);
-		for (let k = 0; k < 2; k++) {
-			const side = k ? -1 : 1;
-			blendHand(a, side, 1, side * 0.09, 0.15, 0.17, -side * 0.15, -0.25, 1, 0, -1, 0.1);
-		}
+		lapHands(a);
 		s.face = 1;
 		s.hold = 0;
 		// a sip: reach, lift to the mouth, set it down
 		const sx = fract((t + P.sipO) / P.sipP) * P.sipP;
-		if (sx < 4.6) {
+		if (sx < 4.6 && t - sx > s.stateT + 1.2) {
+			// (a sip that would begin while they are still settling into the break is skipped)
 			const pk = s.pick;
-			const reach = win(sx, 0, 4.6, 0.85);
-			const lift = win(sx, 0.95, 3.6, 0.7);
+			const reach = win(sx, 0.55, 4.05, 0.4);
+			const lift = win(sx, 1, 3.6, 0.7);
+			// out of the lap and over the desk's edge, then in from the side with the hand open, which closes on the drink
+			blendHand(a, sd, win(sx, 0, 4.6, 0.4), sd * 0.16, s.D.y + 0.11, s.D.z - 0.3, pk.fx, -0.2, pk.fz, pk.px, pk.py, pk.pz);
+			blendHand(a, sd, win(sx, 0.25, 4.35, 0.4), pk.x - 0.075 * pk.px, pk.y + 0.012, pk.z - 0.075 * pk.pz, pk.fx, pk.fy, pk.fz, pk.px, pk.py, pk.pz);
 			blendHand(a, sd, reach, pk.x, pk.y, pk.z, pk.fx, pk.fy, pk.fz, pk.px, pk.py, pk.pz);
-			blendHand(a, sd, lift, sd * 0.02, 0.43, 0.15, pk.fx * 0.3, 0.2, 1, pk.px, 0.5, pk.pz);
+			blendHand(a, sd, lift, sd * 0.054, 0.492, 0.159, 0.1 * s.m, 0.55, 0.83, 0.994 * s.m, -0.057, -0.082); // tipped to the mouth
+			if (reach > 0.2) shape(s, sd, reach > 0.93 ? CUP : OPEN);
 			a[LEAN] = mix(a[LEAN], 0.12, reach * (1 - lift));
 			a[HP] = mix(a[HP], -0.1, lift);
 			a[HY] = mix(a[HY], 0, reach);
-			if (sx > 0.85 && sx < 3.75) s.hold = 2;
+			if (sx > 0.95 && sx < 3.65) s.hold = 2;
 		}
 		// a big stretch now and then
 		const st = fract((t + P.stretchO) / P.stretchP) * P.stretchP;
@@ -2159,7 +2500,8 @@ export function createCrowd(kit, room) {
 			const w = win(st, 0, 3.8, 0.9);
 			for (let k = 0; k < 2; k++) {
 				const side = k ? -1 : 1;
-				blendHand(a, side, w, side * 0.12, 0.84, 0.03, side * 0.15, 1, 0, -side * 0.3, 0.2, 0.9);
+				raise(a, side, w, side * 0.31, 0.62, -0.02, side * 0.5, 1, 0, -side * 0.2, 0.1, 0.95); // arms up and out, clear of the head
+				if (w > 0.5) shape(s, side, OPEN);
 			}
 			a[LEAN] = mix(a[LEAN], -0.16, w);
 			a[HP] = mix(a[HP], -0.25, w);
@@ -2173,12 +2515,15 @@ export function createCrowd(kit, room) {
 		s.hold = 0;
 		if (P.doze === 0) {
 			// head down on folded arms
-			a[LEAN] = 0.34;
-			a[HP] = 0.6;
-			a[HR_] = 0.32 * s.m;
+			const up = 2 * topAt(s.top, 0.14); // the head lies on the arms, not in them
+			a[LEAN] = 0.31 - up;
+			a[HP] = 0.5 - up;
+			a[HR_] = 0.2 * s.m;
 			a[HY] = 0.2 * s.m;
-			blendHand(a, 1, 1, -0.065, s.D.y + 0.042, s.D.z - 0.12, -1, -0.05, 0.25, 0, -1, 0);
-			blendHand(a, -1, 1, 0.07, s.D.y + 0.066, s.D.z - 0.095, 1, -0.05, 0.3, 0, -1, 0);
+			const on = s.D.y + topAt(s.top, 0.14); // the arms lie on whatever is on the desk
+			blendHand(a, 1, 1, -0.065, on + 0.05, s.D.z - 0.12, -1, -0.05, 0.25, 0, -1, 0);
+			blendHand(a, -1, 1, 0.07, on + 0.062, s.D.z - 0.095, 1, -0.05, 0.3, 0, -1, 0);
+			s.grip = FLAT * 9;
 		} else {
 			// nodding off upright
 			const c = fract(t / 7 + P.ph);
@@ -2186,16 +2531,14 @@ export function createCrowd(kit, room) {
 			a[LEAN] = 0.06 + 0.05 * droop;
 			a[HP] = 0.12 + 0.6 * droop;
 			a[HR_] = 0.08 * droop * s.m;
-			for (let k = 0; k < 2; k++) {
-				const side = k ? -1 : 1;
-				blendHand(a, side, 1, side * 0.085, 0.15, 0.16, -side * 0.2, -0.3, 1, 0, -1, 0.1);
-			}
+			lapHands(a);
 			if (c > 0.86 && c < 0.95) s.face = 2;
 		}
 	}
 	function statePose(s, state, act, t, a) {
 		a.fill(0);
 		a[SCALE] = 1;
+		s.grip = 0;
 		const P = s.params;
 		a[BREATH] = sin((TAU * t) / P.breathP + P.ph);
 		if (state === "break") breakPose(s, t, a);
@@ -2212,12 +2555,25 @@ export function createCrowd(kit, room) {
 			// ease out of the previous state; it keeps its face and its pen or mug until halfway
 			const face = s.face;
 			const hold = s.hold;
+			const grip = s.grip;
 			statePose(s, s.from, s.fromAct, t, B);
 			const k = sstep(0, 1.2, since);
+			for (let h = LW; h <= RW; h += 3) {
+				// a hand going between the lap and the desk rises over the desk's edge on its way
+				const edge = s.D.y + 0.03;
+				if (B[h + 1] < edge === a[h + 1] < edge) continue;
+				const e = sstep(0, 0.55, k);
+				B[h] = mix(B[h], h === LW ? 0.16 : -0.16, e);
+				B[h + 1] = mix(B[h + 1], s.D.y + 0.11, e);
+				B[h + 2] = mix(B[h + 2], s.D.z - 0.3, e);
+				const e2 = sstep(0.45, 1, k);
+				for (let i = 0; i < 3; i++) B[h + i] = (mix(B[h + i], a[h + i], e2) - a[h + i] * k) / (1 - k || 1);
+			}
 			for (let i = 0; i < NP; i++) a[i] = mix(B[i], a[i], k);
 			if (k >= 0.5) {
 				s.face = face;
 				s.hold = hold;
+				s.grip = grip;
 			}
 		}
 		// pulses
@@ -2236,10 +2592,11 @@ export function createCrowd(kit, room) {
 				a[LEGL] = a[LEGR] = -0.15 * (1 - hop);
 				for (let k = 0; k < 2; k++) {
 					const side = k ? -1 : 1;
-					blendHand(a, side, 1 - sstep(0.7, 1, u), side * 0.2, 0.2, 0.06, side * 0.3, -0.6, 0.5, -side, 0, 0);
+					blendHand(a, side, 1 - sstep(0.7, 1, u), side * 0.25, 0.33, 0.03, side * 0.5, -0.3, 0.6, -side, 0, 0);
 				}
 				s.face = 4;
 				s.hold = 0;
+				if (u < 0.85) s.grip = OPEN * 9;
 			}
 		}
 		if (s.doneT !== null) {
@@ -2248,7 +2605,7 @@ export function createCrowd(kit, room) {
 				const w = win(u, 0, 1, 0.12);
 				for (let k = 0; k < 2; k++) {
 					const side = k ? -1 : 1;
-					blendHand(a, side, w, side * 0.25 + 0.02 * sin(t * 9 + side), 0.72 + 0.02 * sin(t * 7), 0.04, side * 0.35, 1, 0.1, 0, 0, 1); // a V of raised arms
+					raise(a, side, w, side * 0.25 + 0.02 * sin(t * 9 + side), 0.72 + 0.02 * sin(t * 7), 0.04, side * 0.35, 1, 0.1, 0, 0, 1); // a V of raised arms
 				}
 				a[HOP + 1] += 0.035 * abs(sin(PI * u * 3)) * w;
 				a[LEAN] = mix(a[LEAN], -0.06, w);
@@ -2256,18 +2613,23 @@ export function createCrowd(kit, room) {
 				if (w > 0.3) {
 					s.face = 4;
 					s.hold = 0;
+					s.grip = OPEN * 9;
 				}
 			}
 		}
-		if (s.waveT !== null) {
+		// (someone asleep on their arms does not wave back)
+		if (s.waveT !== null && !(s.state === "away" && P.doze === 0)) {
 			const u = (t - s.waveT) / 1.9;
 			if (u >= 0 && u < 1) {
 				const w = win(u, 0, 1, 0.18);
 				const side = s.m;
-				blendHand(a, side, w, side * 0.19 + 0.035 * sin(TAU * 2.2 * t), 0.66, 0.1, side * 0.3, 1, 0.1, 0, 0, 1);
+				raise(a, side, w, side * 0.31 + 0.03 * sin(TAU * 2.2 * t), 0.6, 0, side * 0.3, 1, 0.1, 0, 0, 1);
 				a[HY] = mix(a[HY], 0.35 * side, w * 0.6);
 				a[HP] = mix(a[HP], -0.1, w);
-				if (w > 0.4) s.face = 6;
+				if (w > 0.4) {
+					s.face = 6;
+					shape(s, side, OPEN);
+				}
 			}
 		}
 		// blinks on open eyes
@@ -2357,7 +2719,11 @@ export function createCrowd(kit, room) {
 			const hand = _hand[k];
 			aim(hand, _W, _f.set(a[f], a[f + 1], a[f + 2]), _n.set(-a[f + 3], -a[f + 4], -a[f + 5]));
 			put(s, side > 0 ? "hL" : "hR", hand);
+			const g = (s.grip >> (k * 3)) & 7;
+			if (g !== ((s.gripNow >> (k * 3)) & 7)) batch.setGeometryIdAt(s.ids[side > 0 ? PI_.hL : PI_.hR], HAND_G[k][g]);
 		}
+		s.gripNow = s.grip | 0;
+		if (s.crew) return; // staff stand: their legs and things are placed in staffFrame
 		// legs
 		for (let k = 0; k < 2; k++) {
 			const side = k ? -1 : 1;
@@ -2368,8 +2734,7 @@ export function createCrowd(kit, room) {
 		const work = _hand[s.m > 0 ? 1 : 0];
 		if (s.kit.tool) {
 			if (s.hold & 1) {
-				_m.copy(work).multiply(_w.makeTranslation(0, 0.07, 0)).multiply(_w.makeRotationX(2.45));
-				put(s, "tool", _m);
+				put(s, "tool", _m.copy(work).multiply(penIn[s.m > 0 ? 1 : 0]));
 			} else put(s, "tool", s.toolRest, s.seatM);
 		}
 		if (s.hold & 2) put(s, "drink", _m.copy(work).multiply(s.drinkInHand));
@@ -2387,6 +2752,158 @@ export function createCrowd(kit, room) {
 				put(s, "page", ZERO);
 				s.pageOn = false;
 			}
+		}
+	}
+
+	// ---- staff: the room's own crew (room.staff), the same toy in the room's
+	// uniform. They are not people: no seat, no plate, no id, never in `live`,
+	// so pick(), the counts and the room server never see them. Each walks its
+	// loop (staffPath) on the room's clock and works at the stops.
+	const I4 = new THREE.Matrix4();
+	const GRIP = [1, -1].map((side) => new THREE.Matrix4().makeRotationZ((-side * PI) / 2).setPosition(0, 0.05, -0.035)); // a thing upright in the left, the right fist
+	const STRIDE = 0.6; // metres a pair of steps covers, matched to the swing of the legs
+	const SIDES = [1, -1]; // left, right
+	const staff = staffDefs.map((def, k) => {
+		const s = slots[NSLOT + k];
+		const tint = (pair) => (pair ? new THREE.Color(pair[1]) : null);
+		s.used = true;
+		s.crew = def;
+		s.seed = hashSeed(`staff:${def.role}:${k}`);
+		s.look = cleanLook(def.look) ?? randomLook(seeded(s.seed));
+		s.path = staffPath(def.route, def.speed);
+		s.at = {};
+		dress(s);
+		const dark = C.trousers[3];
+		for (const [slot, name] of [["lap", "hips"], ["shinL", "shin1"], ["shinR", "shin1"], ["p2", "thigh"], ["p3", "thigh"], ["p0", def.board && "board"]]) show(s, slot, name, dark);
+		show(s, "scarf", def.wear?.[0], tint(def.wear));
+		show(s, "phones", def.cap && "cap", tint([0, def.cap]));
+		s.phonesFit.set(1, 1, 1);
+		show(s, "drink", def.left?.[0], tint(def.left));
+		show(s, "tool", def.right?.[0], tint(def.right));
+		show(s, "page", def.cart && "cart");
+		show(s, "p1", null);
+		// the duckboard they stand on behind a counter, and where the left hand's thing waits
+		if (def.board) put(s, "p0", _m.makeScale(def.board[2], def.lift, def.board[3]).setPosition(def.board[0], def.lift, def.board[1]), I4);
+		if (def.rest) s.drinkRest.makeTranslation(...def.rest);
+		else s.drinkRest.copy(ZERO);
+		return s;
+	});
+	/** An upright grip: wrist at (x, y, z), fingers forward and inward, tipped by `tilt` to pour. */
+	const grip = (a, side, w, x, y, z, tilt) => blendHand(a, side, w, x, y, z, -side * 0.7, 0, 0.7, -side * 0.7, tilt, -0.7);
+	let astir = false; // someone is walking: their shadow has to follow
+	function staffFrame(sec) {
+		astir = false;
+		for (const s of staff) {
+			const def = s.crew;
+			const o = s.path.at(kit.reduced ? s.path.home : sec, s.at);
+			const t = kit.reduced ? 0 : sec;
+			const { act, u, h, v } = o;
+			const walking = u < 0;
+			const mid = u > h / 2;
+			const lift = def.lift ?? 0;
+			const sw = 0.34 * v * sin((TAU * o.d) / STRIDE); // the left thigh's swing; the right mirrors it
+			const y = lift + 0.45 * cos(sw) - 0.03;
+			if (walking) astir = true;
+			const a = s.pose;
+			a.fill(0);
+			a[SCALE] = 1;
+			a[BREATH] = sin(t * 1.5 + s.seed);
+			a[TWIST] = 0.3 * sw;
+			a[LEAN] = 0.05 * v;
+			a[HP] = 0.04;
+			a[HY] = 0.3 * (1 - v) * noise(t / 4, s.seed);
+			// arms hang and swing against the legs
+			for (const side of SIDES) blendHand(a, side, 1, side * 0.19, 0.045, 0.015 - side * 0.25 * sw, 0, -1, 0.12, -side, 0, 0);
+			// the left hand carries what it took: from a "take" to a "put" or a "reach", while
+			// polishing, and through a stop to idle or look at that was reached carrying it
+			const held = def.left && (walking ? o.how === 2 : act === "take" ? mid : act === "put" ? !mid : act === "reach" ? o.how === 2 && !mid : act === "polish" || ((act === "idle" || act === "look") && o.how === 2));
+			if (held) grip(a, 1, 1, 0.1, 0.2, 0.19, 0);
+			if (def.right) grip(a, -1, 1, -0.19, 0.09, 0.1 + 0.2 * sw, 0); // the right hand keeps its thing upright
+			// both hands on the trolley's handle while it is pushed, and just before and after
+			const push = clamp(max(o.how === 1 ? 1 - u / 0.4 : 0, o.next === 1 && !walking ? 1 - (h - u) / 0.4 : 0), 0, 1);
+			if (push) {
+				for (const side of SIDES) blendHand(a, side, push, side * 0.11, 0.25, 0.2, 0, -0.3, 1, 0, -1, 0);
+				a[LEAN] += 0.08 * push;
+			}
+			// the work at a stop
+			const w = walking ? 0 : win(u, 0, h, min(0.6, h / 2));
+			let lean = 0;
+			let nod = 0.04;
+			let capW = 0;
+			if (act === "polish") {
+				// a cloth turned round the thing, which is held up to the light now and then
+				const up = win(fract(u / 7), 0.55, 0.85, 0.1);
+				const c = 0.022 * (1 - up);
+				grip(a, 1, w, 0.05, 0.27 + 0.13 * up, 0.2, 0);
+				blendHand(a, -1, w, c * cos(u * 9) - 0.035, 0.3 + c * sin(u * 9), 0.21, 0.7, 0.25, 0.65, 0.7, 0, -0.7);
+				nod = 0.34 - 0.45 * up;
+			} else if (act === "wipe") {
+				const top = def.rest ? def.rest[1] - y : 0.345; // just over the counter the thing waits on
+				blendHand(a, -1, w, 0.13 * sin(u * 2.3) - 0.04, top, 0.27 + 0.03 * sin(u * 4.6), 0, -0.3, 1, 0, -1, 0);
+				blendHand(a, 1, w, 0.15, top, 0.2, -0.3, -0.2, 1, 0, -1, 0);
+				lean = 0.2;
+				nod = 0.35;
+			} else if (act === "take" || act === "put") {
+				// to where the thing waits (def.rest, a world point), or into the trolley
+				let x = 0.08;
+				let hy = 0.26;
+				let z = 0.3;
+				if (def.rest) {
+					const dx = def.rest[0] - o.x;
+					const dz = def.rest[2] - o.z;
+					x = dx * cos(o.yaw) - dz * sin(o.yaw) + 0.06;
+					hy = def.rest[1] - y + 0.04;
+					z = dx * sin(o.yaw) + dz * cos(o.yaw) - 0.01;
+				}
+				grip(a, 1, w, x, hy, z, 0);
+				lean = 0.22;
+				nod = 0.4;
+			} else if (act === "reach") {
+				// up to a shelf, on tiptoe
+				const side = held || (def.left && o.how === 2) ? 1 : -1;
+				grip(a, side, w, side * 0.07, 0.6, 0.22, 0.8);
+				a[HOP + 1] = 0.02 * w;
+				nod = -0.3;
+			} else if (act === "pour") {
+				grip(a, -1, w, -0.07, 0.3, 0.3, 0.9 * win(u, 0.6, h - 0.4, 0.6));
+				lean = 0.14;
+				nod = 0.38;
+			} else if (act === "look") {
+				// a look to each side, and a touch of the cap
+				a[HY] = mix(a[HY], 0.75 * sin((TAU * u) / h), w);
+				nod = 0.1;
+				capW = def.cap ? win(u, h * 0.4, h * 0.65, 0.3) : 0;
+				if (capW) blendHand(a, -1, capW, -0.13, 0.62, 0.14, 0.5, 0.8, 0.2, 0.3, 0, -1);
+			}
+			// the hands' shapes: closed round what they carry or push, flat on the
+			// counter or the cap's peak, open to take something or let it go
+			let gl = held || push > 0.5 ? CUP : REST;
+			let gr = def.right || push > 0.5 ? CUP : REST;
+			if (w > 0.3) {
+				if (act === "wipe") gl = gr = FLAT;
+				else if ((act === "take" || act === "put") && !held) gl = OPEN;
+				else if (act === "reach" && !held) {
+					if (def.left && o.how === 2) gl = OPEN; // the book is on the shelf: the hand lets it go
+					else if (!def.right) gr = OPEN;
+				}
+			}
+			if (capW > 0.3) gr = FLAT;
+			s.grip = gl | (gr << 3);
+			a[LEAN] = mix(a[LEAN], lean, w);
+			a[HP] = mix(a[HP], nod, w);
+			s.face = fract(t / 3.7 + s.seed / 7) < 0.035 ? 2 : 1;
+			s.seatM.makeRotationY(o.yaw).setPosition(o.x, y, o.z);
+			solve(s, t);
+			// thighs from the hips, shins from the knees; the leg that swings forward bends
+			for (const side of SIDES) {
+				_head.makeRotationX(-side * sw).setPosition(side * 0.068, 0.03, -0.004);
+				put(s, side > 0 ? "p2" : "p3", _head);
+				_head.multiply(_torso.makeTranslation(0, -0.2, 0)).multiply(_torso.makeRotationX(1.2 * v * max(0, side * cos((TAU * o.d) / STRIDE))));
+				put(s, side > 0 ? "shinL" : "shinR", _head);
+			}
+			if (def.right) put(s, "tool", _m.copy(_hand[1]).multiply(GRIP[1]));
+			if (def.left) held ? put(s, "drink", _m.copy(_hand[0]).multiply(GRIP[0])) : put(s, "drink", s.drinkRest, I4);
+			if (def.cart) put(s, "page", _m.makeRotationY(o.cyaw).setPosition(o.cx, 0, o.cz), I4);
 		}
 	}
 
@@ -2569,6 +3086,10 @@ export function createCrowd(kit, room) {
 				if (icon >= 0 && cheerQueue.length < 16) cheerQueue.push({ s, icon, t0: 0 });
 			}
 		},
+		/** The room's staff, for tools and checks: [{ role, path, lift }] (path: staffPath). They are not people and have no ids. */
+		staff: staff.map((s) => ({ role: s.crew.role, path: s.path, lift: s.crew.lift ?? 0 })),
+		/** Whether any staff member is walking right now (their shadow then needs redrawing every frame). */
+		astir: () => astir,
 		/** The person under a ray (cheap per-seat boxes), or null. */
 		pick(raycaster) {
 			let best = null;
@@ -2611,6 +3132,7 @@ export function createCrowd(kit, room) {
 				pose(s, t);
 				solve(s, t);
 			}
+			staffFrame(nowMs / 1000); // on the room's clock, so everyone in a live room sees the staff at the same place
 			for (const ch of cheerQueue) {
 				ch.t0 = t;
 				cheerLive.push(ch);
@@ -2650,7 +3172,8 @@ export function createCrowd(kit, room) {
 			a[HP] = 0.02;
 			a[HY] = -0.12;
 			a[HR_] = 0.04;
-			for (const side of [1, -1]) blendHand(a, side, 1, side * 0.09, 0.15, 0.17, -side * 0.15, -0.25, 1, 0, -1, 0.1);
+			lapHands(a);
+			s.grip = 0;
 			s.face = 1;
 			s.hold = 0;
 			s.faceCode = -1;

@@ -51,8 +51,12 @@ When a room fills up, the next person gets a fresh copy of it, so nobody waits f
 ### Sit down in one tap
 
 Type a name (or keep the one it suggests), say what you're working on, pick a
-timer and press **Sit down**. A small figure that is you takes a free desk. No
-account, no email, no onboarding. You can also just watch.
+timer and press **Sit down**. A small figure that is you takes a free desk, or
+the one you picked: **Choose a desk** puts a numbered card on every free desk,
+and **Move desk** does the same once you're seated. You sit down in the Room
+view, which circles your desk so you see yourself among everyone else; the
+Desk view is one press of **V** away. No account, no email, no onboarding. You
+can also just watch.
 
 <img src="docs/images/lamplit-at-your-desk.webp" width="860" alt="Seated in the Reading Room: the view looks over your own figure's shoulder along the desk, past green lamps to the people across the table. The timer card in the corner shows 15:54 in the first focus block, and a dock at the bottom switches between the desk and room views, sound, name labels and leaving." />
 
@@ -66,7 +70,10 @@ stretches; if a break ends and you don't come back for ten minutes, it shows as 
 
 ### People, not profiles
 
-Every figure is someone studying right now. The plate over each head shows a
+Every figure at a desk is someone studying right now. The ones in uniform are
+the room's staff, always at work: a librarian and an attendant, the train's
+steward and conductor, the café's barista and gardener. They aren't counted
+and can't be tapped. The plate over each studier's head shows a
 flag (only if that person chose to show one), what they're working on and how
 far into their focus block they are. Tap a figure to see more and send one of
 three small cheers: applause, a cup of tea, or "keep going". There is no chat,

@@ -1,4 +1,4 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The brief for this study hall. Everything a host or a buyer changes to make
 // it theirs lives here: the name and voice, the rooms, the timer presets, what
 // people can say they are working on, and the simulated room the sample shows.

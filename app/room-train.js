@@ -1,4 +1,4 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Night Train: a lounge car crossing moonlit snow. Walnut and burl
 // panelling with brass inlay, plum velvet armchairs, white linen under
 // pleated silk lamps, a little bar at the far end, and through big windows on
@@ -29,8 +29,49 @@ export const ROOM = {
   seats: 16,
 };
 
+// The room's staff (people.js draws them; they are not people and take no
+// desk). A stop is [x, z, facing, act, seconds, how]: staffPath in people.js.
+// The steward works behind the bar on a duckboard (`lift`, `board`: centre x,
+// z and size); `rest` is where his glass waits on the marble. The conductor
+// walks the aisle to the bar and back, with a look at every bay.
+export const STAFF = [
+  {
+    role: "steward",
+    look: { skin: 3, hair: 6, hairColor: 0, top: 3, topColor: 0, extra: 0 },
+    wear: ["vest", "#4d1838"],
+    left: ["cup", "#d5dedb"],
+    right: ["cloth", "#efe9df"],
+    lift: 0.48,
+    board: [-0.22, -9.23, 2.3, 0.64],
+    rest: [0.78, 1.095, -8.8],
+    route: [
+      [0.72, -9.12, 0, "polish", 9, 0],
+      [0.72, -9.12, 0, "put", 2.4, 0],
+      [-0.62, -9.12, 0, "wipe", 6, 0],
+      [0, -9.2, 3.142, "reach", 3.5, 0],
+      [0.72, -9.12, 0, "take", 2.4, 0],
+    ],
+  },
+  {
+    role: "conductor",
+    look: { skin: 0, hair: 1, hairColor: 2, top: 1, topColor: 3, extra: 0 },
+    wear: ["vest", "#232d4b"],
+    cap: "#232d4b",
+    route: [
+      [0, 6.3, 3.142, "idle", 3, 0],
+      [0, 4.35, 3.142, "look", 3.5, 0],
+      [0, 1.45, 3.142, "look", 3.5, 0],
+      [0, -1.45, 3.142, "look", 3.5, 0],
+      [0, -4.35, 3.142, "look", 3.5, 0],
+      [0, -6.7, 3.142, "look", 3, 0],
+      [0, -6.7, 0, "idle", 1.2, 0],
+      [0, 0, 0, "look", 3, 0],
+    ],
+  },
+];
+
 // Palette (sRGB). Darkest dark: the night sky at the zenith and the pines.
-// Brightest: the moon, the inside of a lit shade, the bar's shelf lights.
+// Brightest: the moon and the inside of a lit shade; the bar only glows.
 const PAL = {
   night: 0x03050b,
   fog: 0x0e0a09,
@@ -946,7 +987,7 @@ function lightLoop(lamps, glows) {
       if (d2 > 9.0) continue;
       vec3 ld = lv * inversesqrt(d2);
       float vy = -ld.y;
-      float k = G.w < 0.5 ? 0.85 * smoothstep(0.25, -0.35, vy) + 0.3 * smoothstep(0.0, 0.5, vy) : G.w < 1.5 ? 0.34 * (0.3 + 0.7 * smoothstep(-0.1, 0.6, vy)) : 0.9;
+      float k = G.w < 0.5 ? 0.85 * smoothstep(0.25, -0.35, vy) + 0.3 * smoothstep(0.0, 0.5, vy) : G.w < 1.5 ? 0.34 * (0.3 + 0.7 * smoothstep(-0.1, 0.6, vy)) : 0.5;
       irradiance += uGlowC * (k * max(dot(wN, ld), 0.0) / (d2 + 0.04)) * (1.0 - smoothstep(4.0, 9.0, d2));
     }` : ""}
   }`;
@@ -1701,14 +1742,14 @@ function buildBar(bins, glows, rng) {
   for (let k = 0; k < 4; k++) panel(bins, 0.5, 0.6, M(-1.05 + k * 0.7, 0.5, BAR.case + 0.006));
   bins.marble.add(new THREE.BoxGeometry(2 * W, 0.035, L + BAR.case + 0.04), M(0, 0.967, bz));
   // the mirror behind the shelves: dark silvered glass, in the brass mesh under a tint (one draw call fewer)
-  bins.brass.add(new THREE.PlaneGeometry(2.5, 1.1), M(0, 1.57, -L + 0.03), "auto", [0.072, 0.094, 0.23]);
+  bins.brass.add(new THREE.PlaneGeometry(2.5, 1.1), M(0, 1.57, -L + 0.03), "auto", [0.054, 0.07, 0.17]);
   for (const x of [-1.32, 1.32]) bins.trim.box(0.12, 1.2, 0.08, M(x, 1.57, -L + 0.06));
   bins.trim.box(2 * W, 0.1, 0.16, M(0, 2.14, -L + 0.08));
   const shelves = [1.27, 1.58, 1.89];
   for (const y of shelves) {
     bins.trim.box(2.5, 0.022, 0.2, M(0, y, -L + 0.12));
     bins.brass.box(2.5, 0.008, 0.006, M(0, y + 0.012, -L + 0.22));
-    glowGeo(glows, new THREE.BoxGeometry(2.4, 0.008, 0.012), M(0, y - 0.016, -L + 0.2), [2.6, 1.6, 0.8]);
+    glowGeo(glows, new THREE.BoxGeometry(2.4, 0.008, 0.012), M(0, y - 0.016, -L + 0.2), [1.0, 0.56, 0.24]); // under the bloom's threshold: a warm line, no flare
   }
   // bottles
   const kinds = [
@@ -1716,13 +1757,13 @@ function buildBar(bins, glows, rng) {
     [[0, 0], [0.042, 0], [0.042, 0.13], [0.02, 0.17], [0.014, 0.21], [0, 0.21]],
     [[0, 0], [0.03, 0], [0.031, 0.23], [0.012, 0.27], [0.011, 0.33], [0, 0.33]],
   ].map((p) => p.map(([r, h]) => new THREE.Vector2(r, h)));
-  const tints = [[0.42, 0.17, 0.03], [0.05, 0.14, 0.06], [0.36, 0.37, 0.33], [0.26, 0.04, 0.04], [0.5, 0.28, 0.06], [0.2, 0.08, 0.02]];
+  const tints = [[0.25, 0.1, 0.02], [0.03, 0.085, 0.036], [0.16, 0.17, 0.15], [0.16, 0.025, 0.025], [0.3, 0.17, 0.036], [0.12, 0.05, 0.012]];
   const place = (x, y, z) => {
     const k = Math.floor(rng() * kinds.length);
     const g = new THREE.LatheGeometry(kinds[k], k === 1 ? 4 : 12);
     const tint = tints[Math.floor(rng() * tints.length)];
     const label = rng() < 0.7;
-    const lab = rng() < 0.5 ? [0.85, 0.78, 0.62] : [0.08, 0.07, 0.07];
+    const lab = rng() < 0.5 ? [0.5, 0.44, 0.33] : [0.08, 0.07, 0.07];
     bins.bottles.add(g, M(x, y, z, k === 1 ? Math.PI / 4 : rng() * 6), "auto", (bx, by) => (label && by > 0.05 && by < 0.13 ? lab : tint));
   };
   for (const y of [0.985, ...shelves.map((s) => s + 0.011)])
@@ -1750,7 +1791,7 @@ function buildBar(bins, glows, rng) {
   bins.china.add(new THREE.TorusGeometry(0.017, 0.004, 6, 12, Math.PI * 1.3), M(cupAt[0] + 0.045, cupAt[1] + 0.04, cupAt[2], 0, 0, -1.2), "auto", 0.95);
   bins.china.add(new THREE.CircleGeometry(0.036, 20), M(cupAt[0], cupAt[1] + 0.058, cupAt[2], 0, -Math.PI / 2), "auto", [0.12, 0.06, 0.03]);
   const coupe = [[0, 0], [0.035, 0], [0.008, 0.01], [0.005, 0.09], [0.05, 0.11], [0.058, 0.13], [0.054, 0.13], [0.046, 0.115], [0.004, 0.1], [0, 0.1]].map(([r, h]) => new THREE.Vector2(r, h));
-  for (const [x, z] of [[-0.55, BAR.front - 0.2], [-0.42, BAR.front - 0.3]]) bins.bottles.add(new THREE.LatheGeometry(coupe, 18), M(x, BAR.top, z), "auto", [0.7, 0.72, 0.7]);
+  for (const [x, z] of [[-0.55, BAR.front - 0.2], [-0.42, BAR.front - 0.3]]) bins.bottles.add(new THREE.LatheGeometry(coupe, 18), M(x, BAR.top, z), "auto", [0.45, 0.46, 0.45]);
   return { cupAt };
 }
 
@@ -2259,7 +2300,7 @@ export async function buildRoom(kit) {
     lampP[b].set(side * LAMP.x, LAMP.bulb, zb, 0);
     lampO[b].set(side * (CLOTH.x0 + W) / 2, zb, (W - CLOTH.x0) / 2 + 0.01, CLOTH.hz + 0.01);
   }
-  lampP[8].set(-0.85, BAR.top + 0.31, BAR.front - 0.25, 1);
+  lampP[8].set(-0.85, BAR.top + 0.31, BAR.front - 0.25, 0.55);
   lampO[8].set((-W + BAR.end) / 2, (BAR.front + BAR.back) / 2, (BAR.end + W) / 2 + 0.05, (BAR.front - BAR.back) / 2 + 0.03);
   MODS.forEach((z, i) => glowP[i].set(0, CROWN - 0.14, z, 0));
   PIERS.forEach((z, i) => {
@@ -2285,16 +2326,16 @@ export async function buildRoom(kit) {
     velvet: lit(new THREE.MeshPhysicalMaterial({ color: PAL.velvet, vertexColors: true, roughness: 0.85, sheen: 1, sheenColor: new THREE.Color(PAL.velvetSheen), sheenRoughness: 0.5, envMapIntensity: 0.85 })),
     wool: lit(new THREE.MeshStandardMaterial({ color: PAL.wool, vertexColors: true, roughness: 0.95, envMapIntensity: 0.3 })),
     leather: lit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, envMapIntensity: 0.6 })),
-    marble: lit(new THREE.MeshStandardMaterial({ color: PAL.marble, roughness: 0.14, envMapIntensity: 1.0 })),
+    marble: lit(new THREE.MeshStandardMaterial({ color: PAL.marble, roughness: 0.3, envMapIntensity: 0.55 })),
     china: lit(new THREE.MeshStandardMaterial({ color: 0xf2eee6, vertexColors: true, roughness: 0.18, envMapIntensity: 0.9 })),
-    bottles: lit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.08, envMapIntensity: 1.5, transparent: false })),
+    bottles: lit(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.22, envMapIntensity: 0.7, transparent: false })),
     paper: lit(new THREE.MeshStandardMaterial({ map: texPaper(kit, S), vertexColors: true, roughness: 0.78, side: THREE.DoubleSide, envMapIntensity: 0.3 })),
   };
   // backlit bottles glow in their own colour
   const bottleBase = mats.bottles.onBeforeCompile;
   mats.bottles.onBeforeCompile = (s) => {
     bottleBase(s);
-    s.fragmentShader = s.fragmentShader.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += vColor.rgb * vColor.rgb * 0.16;");
+    s.fragmentShader = s.fragmentShader.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += vColor.rgb * vColor.rgb * 0.07;");
   };
   mats.bottles.customProgramCacheKey = () => "train-bottles";
   // one merged mesh per material (the number is the UV scale in metres)
@@ -2415,7 +2456,7 @@ export async function buildRoom(kit) {
     lampBrass.setMatrixAt(i, m4);
     shades.setMatrixAt(i, m4);
   }
-  shadeOn.array[8] = 1;
+  shadeOn.array[8] = 0.6;
   lampBrass.instanceMatrix.needsUpdate = true;
 
   // ---- real lights: the moon (the one shadow), a dim sky fill, and a warm light over each row of tables
@@ -2470,7 +2511,7 @@ export async function buildRoom(kit) {
       refl[b].set(lampP[b].x, LAMP.bulb + 0.02, lampP[b].z, 3.2 * tableK[b]);
       glassMat.uniforms.uWinLamp.value[(b < 4 ? 0 : 6) + 1 + (b % 4)] = tableK[b];
     }
-    refl[8].set(lampP[8].x, lampP[8].y + 0.02, lampP[8].z, 2.0);
+    refl[8].set(lampP[8].x, lampP[8].y + 0.02, lampP[8].z, 1.2);
     chairs.instanceMatrix.needsUpdate = legs.instanceMatrix.needsUpdate = contact.instanceMatrix.needsUpdate = true;
     shadeOn.needsUpdate = true;
     dirty = false;
@@ -2513,6 +2554,7 @@ export async function buildRoom(kit) {
   return {
     group,
     seats,
+    staff: STAFF,
     background: new THREE.Color(PAL.night),
     environment: env,
     fog: new THREE.FogExp2(PAL.fog, fog.density),

@@ -1,4 +1,4 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 /* Lamplit: the page is the room. Everything else floats over it. */
 
 :root {
@@ -830,6 +830,86 @@ body {
 .dock-btn[aria-expanded="true"] {
   background: rgba(47, 90, 69, 0.14);
   color: var(--green);
+}
+
+/* ------------------------------------------------------ choosing a desk */
+.desk-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 14px 0 0;
+}
+
+.pick {
+  left: 50%;
+  bottom: calc(22px + var(--safe-b));
+  transform: translateX(-50%);
+  width: min(420px, calc(100vw - 20px));
+  padding: 14px 18px;
+  text-align: center;
+}
+
+.pick h2 {
+  margin: 0;
+  font: 600 18px var(--serif);
+}
+
+.pick .note {
+  margin-top: 4px;
+}
+
+.pick .actions {
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.desks {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* a 44 px target around a small paper card */
+.desk-tag {
+  position: absolute;
+  left: -22px;
+  top: -22px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--card-ink);
+  font: 650 12px var(--sans);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.desk-tag span {
+  min-width: 24px;
+  padding: 3px 5px;
+  border-radius: 3px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--brass) inset, 0 2px 7px rgba(0, 0, 0, 0.5);
+  opacity: 0.88;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.desk-tag:is(:hover, :focus-visible, [aria-pressed="true"]) span {
+  opacity: 1;
+  background: var(--lamp);
+  transform: translateY(-3px) scale(1.25);
+}
+
+.desk-tag:focus-visible {
+  outline: none;
+}
+
+.desk-tag:focus-visible span {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
 }
 
 /* --------------------------------------------------------- the sound card */

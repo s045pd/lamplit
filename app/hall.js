@@ -1,4 +1,4 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The render kit every room is drawn with: the renderer, the post chain
 // (multisampled scene, bloom on the lamps, one finishing pass that tone maps,
 // encodes and adds the vignette and grain), the environment helper rooms use

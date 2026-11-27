@@ -1,4 +1,4 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit sound: the rooms' ambience, the desk radio and the timer chimes,
 // synthesised with the Web Audio API while the page runs. No audio files are
 // needed; a pack of recordings (SOUND_PACK below) replaces whatever it holds.

@@ -1,8 +1,9 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit's overlays, drawn as paper cards on the room: the hall card (choose
 // a room, take a seat or just watch), the desk card (your name, your figure,
 // what you are working on, your timer), the timer while you study, the dock,
-// the sound card, a person's card, toasts and the end-of-sitting summary.
+// the sound card, a person's card, toasts and the end-of-sitting summary;
+// and, while a visitor chooses a desk, a numbered card over every free one.
 // Everything here is DOM. main.js owns the state and calls in; every button
 // reports back through `onAction(name, value)`.
 
@@ -31,6 +32,7 @@ const ICON = {
   close: svg('<path d="m6 6 12 12M18 6 6 18"/>'),
   shuffle: svg('<path d="M4 7h3.5c4 0 5 10 9 10H20M4 17h3.5c1.6 0 2.7-1.6 3.6-3.6M14 8.6C14.8 7.6 15.6 7 16.5 7H20M17.5 4.5 20 7l-2.5 2.5M17.5 14.5 20 17l-2.5 2.5"/>'),
   next: svg('<path d="M5 6l7 6-7 6V6zM12 6l7 6-7 6V6z"/>'),
+  move: svg('<path d="M4 9h13l-3-3M20 15H7l3 3"/>'),
   lamp: svg('<path d="M6 11c0-3 2.7-5 6-5s6 2 6 5H6zM12 11v7M8 20h8"/>'),
 };
 
@@ -138,6 +140,7 @@ export function createUI({ config, mode, capture, looks, onAction, onStage }) {
           <input type="checkbox" data-k="flag" />
           <span>Show my country's flag</span>
         </label>
+        <p class="desk-row" data-k="desk-row"${capture ? " hidden" : ""}><span class="field-label">Desk</span><span data-k="desk-now">Any free desk</span><button type="button" class="link-btn" data-act="choose" data-k="choose">Choose a desk</button></p>
       </div>
       <div class="actions">
         <button type="button" class="btn primary wide" data-act="start">Sit down and start</button>
@@ -160,13 +163,24 @@ export function createUI({ config, mode, capture, looks, onAction, onStage }) {
 
     <nav class="dock" data-k="dock" aria-label="Room controls" hidden>
       <div class="seg" role="group" aria-label="View">
-        <button type="button" data-act="view" data-view="desk" aria-pressed="true" title="Your desk. Drag to look around you, scroll or pinch to zoom; press again or double-click to come back.">${ICON.desk}<span>Desk</span></button>
-        <button type="button" data-act="view" data-view="room" aria-pressed="false" title="The room around your seat. Drag to turn it; press again or double-click to come back.">${ICON.room}<span>Room</span></button>
+        <button type="button" data-act="view" data-view="desk" aria-pressed="false" title="Close in, over your shoulder at your desk. Drag to look around you, scroll or pinch to zoom; press again or double-click to come back.">${ICON.desk}<span>Desk</span></button>
+        <button type="button" data-act="view" data-view="room" aria-pressed="true" title="The room around your seat: the view you sit down in. Drag to turn it; press again or double-click to come back.">${ICON.room}<span>Room</span></button>
       </div>
+      <button type="button" class="dock-btn" data-act="choose" data-k="move" title="Move to another free desk">${ICON.move}<span>Move desk</span></button>
       <button type="button" class="dock-btn" data-act="mixer" aria-expanded="false">${ICON.sound}<span>Sound</span></button>
       <button type="button" class="dock-btn" data-act="labels">${ICON.names}<span data-k="labels">Names near</span></button>
       <button type="button" class="dock-btn" data-act="leave">${ICON.leave}<span data-k="leave">Leave</span></button>
     </nav>
+
+    <section class="card pick" data-k="pick" aria-labelledby="pick-title" hidden>
+      <h2 id="pick-title" data-k="pick-title">Choose a desk</h2>
+      <p class="note">Each numbered card is a free desk. Click or tap one, or Tab to it and press Enter. Drag to look around.</p>
+      <div class="actions">
+        <button type="button" class="btn small" data-act="desk-any" data-k="desk-any">Any free desk</button>
+        <button type="button" class="btn small quiet" data-act="desk-back" data-k="desk-back">Back</button>
+      </div>
+    </section>
+    <div class="desks" data-k="desks" role="group" aria-label="Free desks" hidden></div>
 
     <section class="card mixer" data-k="mixer" aria-labelledby="mixer-title" hidden>
       <header class="card-head">
@@ -372,6 +386,20 @@ export function createUI({ config, mode, capture, looks, onAction, onStage }) {
   });
   el.radio.addEventListener("change", () => act("radio", el.radio.checked));
 
+  // ------------------------------------------------- the free desks' cards
+  // The desk under the pointer or the focus is reported, so the room can light it.
+  const deskOf = (e) => Number(e.target.closest?.(".desk-tag")?.dataset.value ?? -1);
+  for (const type of ["pointerover", "focusin"]) el.desks.addEventListener(type, (e) => act("desk-hover", deskOf(e)));
+  for (const type of ["pointerout", "focusout"]) el.desks.addEventListener(type, () => act("desk-hover", -1));
+  // the arrow keys step through the free desks
+  el.desks.addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const all = [...el.desks.querySelectorAll(".desk-tag:not([hidden])")];
+    all[(all.indexOf(document.activeElement) + step + all.length) % all.length]?.focus();
+  });
+
   // ---------------------------------------------------------- keyboard
   const ARROWS = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
   document.addEventListener("keydown", (e) => {
@@ -379,6 +407,7 @@ export function createUI({ config, mode, capture, looks, onAction, onStage }) {
     if (e.key === "Escape") {
       if (!el.person.hidden) act("person-close");
       else if (!el.mixer.hidden) act("mixer-close");
+      else if (!el.pick.hidden) act("desk-back");
       else if (!el.setup.hidden) act("setup-close");
       return;
     }
@@ -412,19 +441,21 @@ export function createUI({ config, mode, capture, looks, onAction, onStage }) {
 
   // --------------------------------------------------------------- api
   let current = "hall";
-  const panels = ["hall", "setup", "timer", "dock", "summary"];
+  const panels = ["hall", "setup", "timer", "dock", "summary", "pick", "desks"];
   const api = {
-    view: "desk",
+    view: "room",
     labels: "near",
     /** The element the VR entry's button goes into. */
     toolbar: el.tools,
 
-    /** Which overlay set shows: hall | setup | seated | watching | summary | none. */
+    /** Which overlay set shows: hall | setup | choosing | seated | watching | summary | none. */
     show(stage) {
+      const was = current;
       current = stage;
       const on = {
         hall: ["hall"],
         setup: ["setup"],
+        choosing: ["pick", "desks"],
         seated: ["timer", "dock"],
         watching: ["dock"],
         summary: ["summary"],
@@ -434,7 +465,10 @@ export function createUI({ config, mode, capture, looks, onAction, onStage }) {
       root.dataset.stage = stage;
       if (stage !== "seated" && stage !== "watching") api.mixer(false);
       el.leave.textContent = stage === "watching" ? "Back" : "Leave";
-      if (stage === "setup") setTimeout(() => el.name.focus({ preventScroll: true }), 50);
+      el.move.hidden = stage !== "seated" || Boolean(capture);
+      // back from choosing a desk, the focus returns to the button that opened it
+      const focus = stage === "choosing" ? el["desk-back"] : was === "choosing" ? (stage === "setup" ? el.choose : el.move) : stage === "setup" ? el.name : null;
+      if (focus) setTimeout(() => focus.focus({ preventScroll: true }), 50);
       onStage?.(stage);
     },
     /** A core element plugins may add to (plugin-host.js): root, wordmark, title, tools, hall, hall-extra, timer, dock, summary. */
@@ -483,6 +517,37 @@ export function createUI({ config, mode, capture, looks, onAction, onStage }) {
       portraitFn = portrait;
       fillSetup();
       api.show("setup");
+    },
+    /** The desk card's line: the desk chosen (its id), or null for any free desk. */
+    setDesk(id) {
+      el["desk-now"].textContent = id == null ? "Any free desk" : `Desk ${id + 1}`;
+      el.choose.textContent = id == null ? "Choose a desk" : "Change";
+    },
+    /** Show the free desks to choose from; `moving`: for a visitor already seated. */
+    choosing(moving) {
+      el["pick-title"].textContent = moving ? "Move to a free desk" : "Choose a desk";
+      el["desk-any"].hidden = Boolean(moving);
+      el["desk-back"].textContent = moving ? "Stay here" : "Back";
+      api.show("choosing");
+    },
+    /**
+     * Put a numbered card over every free desk. spots[id]: { x, y } in CSS
+     * pixels and z (depth, nearer cards on top), or null for a desk that is
+     * taken or behind the camera. chosen: the desk already picked, or null.
+     */
+    placeDesks(spots, chosen) {
+      if (el.desks.children.length !== spots.length)
+        el.desks.innerHTML = spots
+          .map((_, id) => `<button type="button" class="desk-tag" data-act="desk" data-value="${id}" aria-label="Desk ${id + 1}, free"><span>${id + 1}</span></button>`)
+          .join("");
+      spots.forEach((s, id) => {
+        const b = el.desks.children[id];
+        b.hidden = !s;
+        if (!s) return;
+        b.style.transform = `translate(${Math.round(s.x)}px, ${Math.round(s.y)}px)`;
+        b.style.zIndex = String(Math.round((1 - s.z) * 1e5));
+        b.setAttribute("aria-pressed", String(id === chosen));
+      });
     },
     setProfileName(name) {
       if (profile) profile.name = name;

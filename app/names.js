@@ -1,4 +1,4 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Names, flags and the check every name passes before anyone else sees it.
 // Pure: no page, no clock, no randomness of its own (pass an rng in), so the
 // browser, the room server and the tests all run the same code.

@@ -1,4 +1,4 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Glasshouse: a café in an old iron-and-glass conservatory on a rainy
 // morning. Rain runs down the curved roof, beads sit and slide on the side
 // panes, soft daylight falls on marble tables, bentwood chairs and a crowd of
@@ -19,6 +19,50 @@ export const ROOM = {
   line: "A café under an old glass roof on a rainy morning. Ferns, marble tables, rain on the panes.",
   seats: 20,
 };
+
+// The room's staff (people.js draws them; they are not people and take no
+// desk). A stop is [x, z, facing, act, seconds, how]: staffPath in people.js.
+// The barista works behind the counter on a duckboard (`lift`, `board`: centre
+// x, z and size); `rest` is where her cup waits on the marble. The gardener
+// goes round the north aisle with a watering can, to the ferns under the palm
+// and the two by the door, and back to the counter.
+export const STAFF = [
+  {
+    role: "barista",
+    look: { skin: 4, hair: 5, hairColor: 0, top: 3, topColor: 0, extra: 0 },
+    wear: ["apron", "#5f7f66"],
+    left: ["cup", "#eee6d6"],
+    right: ["cloth", "#efe9df"],
+    lift: 0.45,
+    board: [-8.04, -0.3, 0.74, 6.2],
+    rest: [-7.5, 1.085, 0.44],
+    route: [
+      [-7.84, 0.5, 1.571, "polish", 8, 0],
+      [-7.84, 0.5, 1.571, "put", 2.4, 0],
+      [-7.84, -1.25, 1.571, "reach", 4, 0],
+      [-7.84, 2.2, 1.571, "wipe", 5, 0],
+      [-8, 2.2, -1.571, "reach", 3.5, 0],
+      [-7.84, 0.5, 1.571, "take", 2.4, 0],
+    ],
+  },
+  {
+    role: "gardener",
+    look: { skin: 2, hair: 0, hairColor: 4, top: 3, topColor: 0, extra: 0 },
+    wear: ["apron", "#b66640"],
+    right: ["can", "#b9793f"],
+    route: [
+      [-6.3, 2, -1.571, "idle", 3, 0],
+      [-6.3, -2.4, null, "idle", 0.8, 0],
+      [2.9, -2.4, null, "idle", 0.8, 0],
+      [3.25, -1.15, 0, "pour", 4, 0],
+      [4.6, -1.08, 0, "pour", 4, 0],
+      [7.68, -1.5, 1.571, "pour", 4, 0],
+      [7.68, 1.5, 1.571, "pour", 4, 0],
+      [4.9, -2.4, null, "idle", 0.8, 0],
+      [-6.3, -2.4, null, "idle", 0.8, 0],
+    ],
+  },
+];
 
 // Palette (sRGB)
 const PAL = {
@@ -1767,6 +1811,19 @@ const SERIF = '"Fraunces Variable", Georgia, serif';
 const MENU = [["Flat white", "3.4"], ["Filter, bottomless", "2.8"], ["Oat cortado", "3.6"], ["Garden mint tea", "3.0"], ["Lemon drizzle", "3.2"], ["Cardamom bun", "2.9"]];
 const TINS = [["HOUSE No. 4", "dark roast · whole bean", "#5f7f66", "#efe6d2"], ["DECAF", "slow and mellow", "#a65a44", "#f3e7d0"], ["FILTER", "light roast · washed", "#e6dcc4", "#33443a"]];
 
+/**
+ * Fraunces for the print sheet. A canvas draws with whatever font is loaded
+ * at that moment and never redraws, so the faces it uses are loaded first; on
+ * a cold page the menu would otherwise be lettered in the fallback serif.
+ */
+async function serifReady() {
+  try {
+    await Promise.all(["italic 600", "italic 500", "500", "600", "700"].map((f) => document.fonts.load(`${f} 25px "Fraunces Variable"`)));
+  } catch {
+    // the system serif is a fine fallback
+  }
+}
+
 function texPrint(kit, k) {
   return kit.canvasTexture(1024 * k, 512 * k, (ctx) => {
     const r = kit.rng("print");
@@ -2263,6 +2320,7 @@ export async function buildRoom(kit) {
   buildCounter(bins, glassParts, kit.rng("counter"));
   const plants = new Plants(kit);
   plantHouse(plants, bins);
+  await serifReady();
   const print = new THREE.Mesh(buildPrint(bins), new THREE.MeshStandardMaterial({ map: texPrint(kit, high ? 1 : 0.5), roughness: 0.86, envMapIntensity: 0.3 }));
   print.receiveShadow = true;
   group.add(print);
@@ -2428,6 +2486,7 @@ export async function buildRoom(kit) {
   return {
     group,
     seats,
+    staff: STAFF,
     background: new THREE.Color(PAL.sky),
     environment: env,
     fog: new THREE.FogExp2(PAL.fog, fog.density),

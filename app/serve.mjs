@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // serve.mjs - Lamplit's live rooms and the page on your own machine.
 // Node.js 22 or later, no dependencies.
 //

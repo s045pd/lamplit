@@ -1,4 +1,4 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Reading Room: a vaulted library hall after dark. Rain runs down tall
 // arched windows in front of a painted night city, green banker's lamps glow
 // along three long oak tables, and thousands of book spines climb towards a
@@ -22,6 +22,50 @@ export const ROOM = {
   line: "A vaulted library after dark. Rain on tall windows, a green lamp on every desk.",
   seats: 24,
 };
+
+// The room's staff (people.js draws them; they are not people and take no
+// desk). A stop is [x, z, facing, act, seconds, how]: staffPath in people.js.
+// The librarian pushes a trolley along the windows, between the two ladders,
+// east and back west, and at each stop carries a book to the cases. The
+// attendant walks the runner with a book from the door to the east end and
+// back, and looks along each table on the way and up at the gallery.
+const SHELVE = (x, f) => [[x, -3.9, f, "take", 3, 1], [x, -5.2, 3.142, "reach", 3.5, 2], [x, -3.9, f, "idle", 1, 0]];
+export const STAFF = [
+  {
+    role: "librarian",
+    look: { skin: 1, hair: 4, hairColor: 5, top: 3, topColor: 0, extra: 1 },
+    wear: ["vest", "#1f3d2a"],
+    left: ["tome", "#6d2f2a"],
+    cart: true,
+    route: [
+      [-4.44, -3.9, 1.571, "idle", 2.5, 0],
+      ...SHELVE(-0.9, 1.571),
+      ...SHELVE(4.2, 1.571),
+      [4.34, -3.3, null, "idle", 0.8, 0],
+      [5.29, -3.3, null, "idle", 0.8, 0],
+      [5.24, -3.9, -1.571, "idle", 1.5, 0],
+      ...SHELVE(0.9, -1.571),
+      [-3.4, -3.9, -1.571, "idle", 1.5, 1],
+      [-3.54, -3.3, null, "idle", 0.8, 0],
+      [-4.49, -3.3, null, "idle", 0.8, 0],
+    ],
+  },
+  {
+    role: "attendant",
+    look: { skin: 5, hair: 1, hairColor: 0, top: 3, topColor: 0, extra: 0 },
+    wear: ["vest", "#5a1f1b"],
+    left: ["tome", "#2c4566"],
+    route: [
+      [-9.7, 2.6, 1.571, "idle", 3, 2],
+      [-6, 2.15, 3.142, "look", 3.5, 2],
+      [0, 2.15, 3.142, "look", 3.5, 2],
+      [6, 2.15, 3.142, "look", 3.5, 2],
+      [9.6, 2.6, 1.571, "idle", 2.5, 2],
+      [3, 3.05, 0, "look", 3, 2],
+      [-3, 3.05, 0, "look", 3, 2],
+    ],
+  },
+];
 
 // Palette (sRGB). Darkest dark: the vault crown and the floor under the
 // tables. Brightest: the opal inside of a lit shade and the city's windows.
@@ -2608,6 +2652,7 @@ export async function buildRoom(kit) {
   return {
     group,
     seats,
+    staff: STAFF,
     background: new THREE.Color(PAL.night),
     environment: env,
     fog: new THREE.FogExp2(PAL.fog, fog.density),

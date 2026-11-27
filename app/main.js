@@ -1,7 +1,9 @@
-/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit: boot, the frame loop and the visit. It loads a room and the people
 // in it (simulated on the sample build, real on a live host), runs the camera,
 // the focus timer, the sound and the overlays (ui.js), and a seat in VR.
+// A visitor sits at any free desk or chooses one (and may move later), and
+// sits down in the Room view; the Desk view is one press away.
 //
 // Query parameters people can use: ?room=library|train|glass  ?preset=classic|deep|long
 // Builder and capture parameters: ?shot=wide|phone|drift|seat (overlays off)
@@ -153,6 +155,7 @@ function createRig(camera) {
   let lastAspect = REF_ASPECT;
   let seatKey = null;
   let seatShot = null;
+  let arrive = 0; // seconds left of the slow way in to a seated view (from the hall, or to another desk)
 
   const seated = () => !captureMode && Boolean(rig.seat) && (rig.mode === "seat" || rig.mode === "around");
 
@@ -361,8 +364,11 @@ function createRig(camera) {
       rig.mode = mode;
       offset.yaw = offset.pitch = offset.dolly = 0;
       // from the hall, a seated view starts on its own shot, and the camera
-      // eases onto the seat shot by itself
-      if (!was) orb.on = false;
+      // eases onto it by itself
+      if (!was) {
+        orb.on = false;
+        arrive = 2;
+      }
       if (!was || (mode === "seat" && !orb.on)) return;
       if (!orb.on) begin();
       orb.home = true;
@@ -376,6 +382,10 @@ function createRig(camera) {
         orb.to.phi = ORBIT.around.phi;
         orb.to.r = ORBIT.around.r;
       }
+    },
+    /** The seat changed under a seated view: glide to it instead of jumping. */
+    glide() {
+      arrive = 2;
     },
     /** Ease a seated view back to where it starts (double-click, the view's button again). */
     home() {
@@ -461,7 +471,8 @@ function createRig(camera) {
         settled = true;
       } else {
         // the orbit eases itself, so the camera only has to keep up with it
-        const k = 1 - Math.exp(-dt * (orb.on ? 12 : 2.2));
+        const k = 1 - Math.exp(-dt * (orb.on && arrive <= 0 ? 12 : 2.2));
+        arrive -= dt;
         pose.pos.lerp(want.pos, k);
         pose.look.lerp(want.look, k);
         pose.fov += (want.fov - pose.fov) * k;
@@ -483,6 +494,7 @@ function createRig(camera) {
       if (seated()) {
         // a seated visitor turns the view about their own figure, and it
         // stays where they leave it
+        arrive = 0;
         if (!orb.on) begin();
         if (orb.home) {
           orb.home = false;
@@ -561,6 +573,9 @@ async function boot() {
     waitingSince: 0,
     profile: loadProfile(),
     seated: false,
+    want: null, // the desk the visitor chose before sitting (null: any free desk)
+    held: new Set(), // desks the sample's studiers keep off: the visitor's own
+    moving: null, // the desk a seated visitor asked a live room to move them to
     live: null,
     liveRoom: null,
     // a private room's code from an invite link (?private=p-K7Q2MX), live only
@@ -616,7 +631,8 @@ async function boot() {
   // Shadow maps. Each room has one shadow-casting light that never moves, and
   // what casts is furniture and people who mostly sit still, so the maps are
   // redrawn a few times a second, and every frame for a moment after someone
-  // arrives, leaves, moves or celebrates (and always in captures and in VR).
+  // arrives, leaves, moves or celebrates, three times as often while one of the
+  // room's staff is walking (and always in captures and in VR).
   const SHADOW_HOT = 2.5;
   const SHADOW_EVERY = 0.1;
   const shade = { hot: SHADOW_HOT, since: 0 };
@@ -656,9 +672,13 @@ async function boot() {
     scene.add(app.crowd.group);
     app.people.clear();
     app.sample = null;
+    app.want = null;
+    app.held = new Set();
+    lit = -1;
+    ui.setDesk(null);
     if (!LIVE && !noPeople) {
       app.sampleT0 = stage.time;
-      app.sample = createSample(CONFIG, id, room.seats.length, captureMode ? app.epoch : Date.now());
+      app.sample = createSample(CONFIG, id, room.seats.length, captureMode ? app.epoch : Date.now(), app.held);
       for (const p of app.sample.people) show(p);
     }
     app.sound?.setTone(room.ambience?.tone ?? "library");
@@ -691,6 +711,10 @@ async function boot() {
     // in VR your own figure stays out of the way of your eyes
     if (person.id !== vr.hidden) app.crowd.upsert(person);
     app.room.setOccupied(person.seat, true);
+    if (person.seat === app.want && !person.me) {
+      setWant(null);
+      ui.toast(`Desk ${person.seat + 1} was just taken. Choose another, or sit at any free desk.`);
+    }
     if (!before) plug.emit("arrive", { person });
   }
   function hide(id) {
@@ -717,8 +741,9 @@ async function boot() {
   }
 
   // ------------------------------------------------------------- sitting
+  const takenSeats = () => new Set([...app.people.values()].map((p) => p.seat));
   function freeSeat() {
-    const taken = new Set([...app.people.values()].map((p) => p.seat));
+    const taken = takenSeats();
     const seats = app.room.seats.filter((s) => !taken.has(s.id));
     if (!seats.length) return null;
     // a desk near the middle of the room, so the view takes in the most
@@ -729,6 +754,79 @@ async function boot() {
       mz += s.z / app.room.seats.length;
     }
     return seats.reduce((best, s) => (Math.hypot(s.x - mx, s.z - mz) < Math.hypot(best.x - mx, best.z - mz) ? s : best));
+  }
+
+  // Choosing a desk, before sitting or to move while seated: the camera stands
+  // back at the room's wide shot and every free desk carries a numbered card
+  // (ui.js placeDesks). The desk under the pointer or the focus lights its
+  // lamp and pulls its chair out, and so does the one chosen. Never in a capture.
+  let lit = -1;
+  function light(id) {
+    if (lit === id) return;
+    if (lit >= 0 && !occupiedBy(lit)) app.room.setOccupied(lit, false);
+    lit = id;
+    if (id >= 0) app.room.setOccupied(id, true);
+    shade.hot = SHADOW_HOT;
+    pace.wake();
+  }
+  function setWant(id) {
+    app.want = id;
+    app.held.clear();
+    if (id != null) app.held.add(id);
+    ui.setDesk(id);
+    light(id ?? -1);
+  }
+  function choose() {
+    if (captureMode || app.building || (ui.stage !== "setup" && !(app.seated && ui.stage === "seated"))) return;
+    if (!freeSeat()) return ui.toast("Every desk here is taken.");
+    ui.hidePerson();
+    rig.mode = "hero";
+    ui.choosing(app.seated);
+    pace.wake();
+    stage.render();
+  }
+  function endChoosing() {
+    if (ui.stage !== "choosing") return;
+    light(app.seated ? -1 : (app.want ?? -1));
+    ui.show(app.seated ? "seated" : "setup");
+    if (app.seated) setView(ui.view);
+    else rig.mode = "drift";
+  }
+  const deskAt = new THREE.Vector3();
+  const edge = (v, size) => Math.min(size - 26, Math.max(26, v));
+  function placeDesks() {
+    const taken = takenSeats();
+    ui.placeDesks(
+      app.room.seats.map((s) => {
+        if (taken.has(s.id) || deskAt.set(s.x, s.y + 0.55, s.z).project(camera).z > 1) return null;
+        // a free desk just out of frame keeps its card at the frame's edge
+        return { x: edge(((deskAt.x + 1) / 2) * width, width), y: edge(((1 - deskAt.y) / 2) * height, height - 130), z: deskAt.z };
+      }),
+      app.seated ? null : app.want,
+    );
+  }
+  /** A seated visitor moves to a free desk: at once on the sample, when the room agrees on a live one. */
+  function moveTo(id) {
+    if (!app.me || id === app.me.seat) return;
+    if (LIVE) {
+      app.moving = id; // answered by `seat`, or by err full (bindLive)
+      setTimeout(() => app.moving === id && (app.moving = null), 5000);
+      if (!app.live?.move(id)) ui.toast("Couldn't move just now. Try again in a moment.");
+      return;
+    }
+    app.held.delete(app.me.seat);
+    app.sample?.reserve(id);
+    for (const p of app.sample?.people ?? []) if (app.people.get(p.id)?.seat !== p.seat) show(p);
+    moved(id);
+  }
+  function moved(id) {
+    app.moving = null;
+    app.me = { ...app.me, seat: id };
+    show(app.me);
+    rig.seat = app.room.seats[id] ?? rig.seat;
+    rig.glide();
+    pulse(app.me.id, "arrive");
+    ui.toast(`You moved to desk ${id + 1}.`);
   }
 
   /** What your own figure shows: focus while the timer runs, a break otherwise, away after a long wait. */
@@ -763,13 +861,16 @@ async function boot() {
     store.set("profile", app.profile);
     const preset = presetOf(app.profile);
     ensureSound(true);
+    // the desk asked for; from here on the room says whether it was still free
+    const wish = app.want;
+    app.want = null;
     if (LIVE) {
       ui.setBusy("start", true);
-      const ok = await sitLive().catch((e) => (console.warn(e), false));
+      const ok = await sitLive(wish).catch((e) => (console.warn(e), false));
       ui.setBusy("start", false);
-      if (!ok) return;
+      if (!ok) return setWant(wish != null && !takenSeats().has(wish) ? wish : null);
     } else {
-      const seat = freeSeat();
+      const seat = (wish != null && !takenSeats().has(wish) && app.room.seats[wish]) || freeSeat();
       if (!seat) {
         ui.toast("Every desk here is taken. Try another room.");
         return;
@@ -785,7 +886,10 @@ async function boot() {
     app.waitingSince = 0;
     app.seated = true;
     rig.seat = app.room.seats[app.me.seat];
-    setView("desk");
+    ui.setDesk(null);
+    light(-1);
+    if (wish != null && app.me.seat !== wish) ui.toast(`Desk ${wish + 1} was just taken, so you have desk ${app.me.seat + 1}.`);
+    setView("room"); // the Desk view is one press away
     ui.show("seated");
     refreshTimer();
     updateMe();
@@ -799,6 +903,9 @@ async function boot() {
     const { summary } = Timer.stop(app.timer, now());
     app.seated = false;
     app.timer = null;
+    app.moving = null;
+    app.held.clear();
+    light(-1);
     if (app.me) hide(app.me.id);
     app.me = null;
     rig.seat = null;
@@ -971,7 +1078,7 @@ async function boot() {
     if (node) node.textContent = app.people.size ? `${app.people.size} studying here` : "Quiet: be the first";
   }
 
-  async function sitLive(retry = 0) {
+  async function sitLive(seat, retry = 0) {
     const live = await liveClient();
     if (!live) return false;
     const ticket = LIVE.ticket ? await live.ticket() : null;
@@ -986,12 +1093,12 @@ async function boot() {
     const profile = { name: app.profile.name, look: app.profile.look, flag: app.profile.flag ? "auto" : null, subject: app.profile.subject };
     const seated = once(live, "room");
     const failed = once(live, "err");
-    live.connect(room, { watch: false, profile, ticket, hello: plug.hello() });
+    live.connect(room, { watch: false, profile, ticket, hello: plug.hello(), seat: seat ?? undefined });
     const result = await Promise.race([seated.then(() => ({ ok: true })), failed, wait(12000).then(() => ({ code: "timeout" }))]);
     if (!result.ok) {
       if (result.code === "full" && retry < 2 && !app.privateRoom) {
         app.liveRoom = await live.seatIn(kind);
-        return sitLive(retry + 1);
+        return sitLive(seat, retry + 1);
       }
       // a PIN is asked for by the team plugin; "removed" and "locked" say so themselves (bindLive)
       if (!["pin", "removed", "locked"].includes(result.code))
@@ -1088,7 +1195,8 @@ async function boot() {
     });
     live.on("seat", (m) => {
       const p = app.people.get(m.id);
-      if (p) show({ ...p, seat: m.seat });
+      if (p && m.me && app.seated) moved(m.seat);
+      else if (p) show({ ...p, seat: m.seat });
     });
     live.on("done", (m) => {
       pulse(m.id, "done");
@@ -1124,6 +1232,10 @@ async function boot() {
         // a room's host (a server plugin) asked you to go
         if (app.seated) standUp(false);
         ui.toast(escapeText(m.message || "You were removed from this room."), { ms: 9000 });
+      } else if (m.code === "full" && app.moving != null) {
+        // the desk a seated visitor asked to move to went first: they stay put
+        app.moving = null;
+        ui.toast("That desk was just taken. Choose another.");
       } else if (app.seated && ["full", "ticket", "busy", "pin"].includes(m.code)) {
         // a reconnect that found the desk gone: stand up and say so
         standUp(false);
@@ -1185,7 +1297,29 @@ async function boot() {
       setView("room");
       ensureSound(true);
     },
-    "setup-close": () => ui.show("hall"),
+    "setup-close": () => {
+      setWant(null);
+      ui.show("hall");
+    },
+    choose,
+    "desk-hover": (id) => {
+      if (ui.stage === "choosing") light(id >= 0 ? id : app.seated ? -1 : (app.want ?? -1));
+    },
+    desk: (value) => {
+      const id = Number(value);
+      if (ui.stage !== "choosing" || !app.room.seats[id] || takenSeats().has(id)) return;
+      if (app.seated) moveTo(id);
+      else {
+        setWant(id);
+        ui.toast(`Desk ${id + 1} is yours when you sit down.`);
+      }
+      endChoosing();
+    },
+    "desk-any": () => {
+      setWant(null);
+      endChoosing();
+    },
+    "desk-back": endChoosing,
     "name-shuffle": () => {
       const name = generatedName(seeded(freshSeed()));
       app.profile.name = name;
@@ -1465,7 +1599,7 @@ async function boot() {
       if (!dt) return;
       shade.hot -= dt;
       shade.since += dt;
-      if (shade.hot > 0 || shade.since >= SHADOW_EVERY) {
+      if (shade.hot > 0 || shade.since >= (app.crowd.astir?.() ? SHADOW_EVERY / 3 : SHADOW_EVERY)) {
         shade.since = 0;
         renderer.shadowMap.needsUpdate = true;
       }
@@ -1475,6 +1609,7 @@ async function boot() {
     frame(t, dt);
     if (ui.personId) ui.placePerson(screenOf(ui.personId));
     post.render(t);
+    if (ui.stage === "choosing") placeDesks();
   });
 
   // the timer and the plates keep time in a background tab, where frames stop
@@ -1631,8 +1766,9 @@ async function boot() {
     show(app.me);
     app.seated = true;
     rig.seat = seat;
-    if (!devShot) rig.mode = "seat";
-    ui.setView("desk");
+    // a capture keeps the room's own seat shot; a visitor sits down in the Room view
+    if (!devShot) rig.mode = captureMode ? "seat" : "around";
+    ui.setView(captureMode ? "desk" : "room");
     refreshTimer();
   }
 }
