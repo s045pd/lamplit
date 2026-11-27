@@ -1,4 +1,4 @@
-/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Night Train: a lounge car crossing moonlit snow. Walnut and burl
 // panelling with brass inlay, plum velvet armchairs, white linen under
 // pleated silk lamps, a little bar at the far end, and through big windows on

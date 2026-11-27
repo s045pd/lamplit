@@ -1,4 +1,4 @@
-/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit: boot, the frame loop and the visit. It loads a room and the people
 // in it (simulated on the sample build, real on a live host), runs the camera,
 // the focus timer, the sound and the overlays (ui.js), and a seat in VR.
@@ -1482,6 +1482,8 @@ async function boot() {
     setInterval(() => {
       tickTimer();
       if (reducedMotion) stage.render();
+      // the radio moves on to its next track by itself
+      if (app.sound?.radio.playing) ui.setTrack(app.sound.radio.track());
     }, 1000);
 
   // -------------------------------------------------------------------- VR

@@ -1,4 +1,4 @@
-/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit's overlays, drawn as paper cards on the room: the hall card (choose
 // a room, take a seat or just watch), the desk card (your name, your figure,
 // what you are working on, your timer), the timer while you study, the dock,
@@ -176,7 +176,7 @@ export function createUI({ config, mode, capture, looks, onAction, onStage }) {
       <div class="sliders" data-k="sliders"></div>
       <div class="radio">
         <label class="toggle"><input type="checkbox" data-k="radio" /><span>Desk radio</span></label>
-        <p class="track" data-k="track">Lo-fi, made as it plays</p>
+        <p class="track" data-k="track">Lo-fi radio</p>
         <button type="button" class="icon-btn" data-act="radio-next" aria-label="Next track" title="Next track">${ICON.next}</button>
       </div>
     </section>
@@ -564,7 +564,8 @@ export function createUI({ config, mode, capture, looks, onAction, onStage }) {
       el.radio.checked = (levels.radio ?? 0) > 0;
     },
     setTrack(track) {
-      el.track.textContent = track ? `${track.title} · ${track.bpm} bpm` : "Lo-fi, made as it plays";
+      const text = track ? `${track.title} · ${track.bpm} bpm` : "Lo-fi radio";
+      if (el.track.textContent !== text) el.track.textContent = text;
     },
 
     /**

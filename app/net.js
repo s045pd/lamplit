@@ -1,4 +1,4 @@
-/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // net.js - the page's live client: the lobby, finding a desk, and one
 // WebSocket into a room that pings, reconnects on its own with backoff and
 // gets your desk back with the rejoin token. The room server is worker.mjs on

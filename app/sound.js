@@ -1,6 +1,7 @@
-/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit sound: the rooms' ambience, the desk radio and the timer chimes,
-// synthesised with the Web Audio API while the page runs. No audio files.
+// synthesised with the Web Audio API while the page runs. No audio files are
+// needed; a pack of recordings (SOUND_PACK below) replaces whatever it holds.
 //
 //   beds and one-shots (rain, room, keys, pencil, pages) -> duck -> mix
 //   one-shots -> the room's reverb (one per tone) -> mix
@@ -24,6 +25,10 @@ const LOOP = 24; // seconds: the shared noise and every baked loop
 const VOICES = 24; // ambient one-shots and chimes sounding at once
 const AHEAD = { shown: 0.2, hidden: 2 }; // seconds scheduled ahead
 const MAKEUP = 0.674; // undoes the limiter's automatic makeup gain
+// The recorded sounds: a function that imports their list, or null to play the
+// synthesis alone. references/rooms.md ("Sound") says what a pack holds.
+const SOUND_PACK = null;
+const PACK_WAIT = 4; // seconds a room waits for its recordings before it starts without them
 // Each room's acoustics: reverb length, decay time, pre-delay, how dark the
 // tail grows, and how much of the one-shots goes in.
 const SPACE = {
@@ -540,6 +545,76 @@ function claim(e, at, end, prio) {
   e.voices.push([at, end]);
   return true;
 }
+
+// ---- recorded sounds
+//
+// A pack is a list module, { PARTS, RADIO }. PARTS names the modules of each
+// room's sounds ("library", "train", "cafe") and of the desk's ("desk": the
+// desk sounds, the drips and the chimes); RADIO lists the tracks,
+// [{ title, bpm, load }]. Such a module is { SOUNDS, DATA }: DATA is its audio
+// files end to end in base64, SOUNDS says whose bytes are whose,
+// [{ name, bytes, level, loop, pre }], several of one name being takes of one
+// sound. A loop plays from `pre` seconds in for `loop` seconds, round and
+// round. Whatever a pack lacks, or fails to load, is synthesised.
+function openPack(open) {
+  let list = null;
+  const got = {};
+  const index = () => (list ||= open().catch(() => ({})));
+  const cut = (mods) => {
+    const out = [];
+    for (const m of mods) {
+      const raw = atob(m.DATA);
+      let at = 0;
+      for (const s of m.SOUNDS) {
+        const b = new Uint8Array(s.bytes);
+        for (let i = 0; i < b.length; i++) b[i] = raw.charCodeAt(at + i);
+        at += s.bytes;
+        out.push({ ...s, data: b.buffer });
+      }
+    }
+    return out;
+  };
+  return {
+    radio: () => index().then((p) => p.RADIO || []),
+    // the files of a part, or of radio track number `name`
+    part: (name) =>
+      (got[name] ||= index()
+        .then((p) => Promise.all([].concat(Number.isInteger(name) ? p.RADIO[name].load : p.PARTS?.[name] || []).map((f) => f())))
+        .then(cut)
+        .catch(() => (delete got[name], []))),
+  };
+}
+// the takes of a sound in the room now playing, or at the desks
+const takesOf = (e, name) => e.toneBed?.rec?.[name] || e.smp.desk?.[name];
+// Play a recorded take of `name` the way a synthesised voice is played; false
+// when there is none, and the caller synthesises it.
+function shot(e, name, at, level, dest, r, rate = 1, prio) {
+  const takes = takesOf(e, name);
+  if (!takes) return false;
+  const k = takes[Math.floor(r.next() * takes.length)];
+  if (!(level > 0) || !claim(e, at, at + k.buf.duration / rate + 0.05, prio)) return true;
+  const s = e.ctx.createBufferSource();
+  const g = G(e.ctx, level * (k.level ?? 1));
+  s.buffer = k.buf;
+  s.playbackRate.value = rate;
+  link(s, g, dest);
+  s.start(at);
+  s.onended = () => g.disconnect();
+  e.played[name] = (e.played[name] || 0) + 1;
+  return true;
+}
+// a recorded loop, round and round between its loop points
+function playTake(e, name, k, dest, stops, at) {
+  const s = e.ctx.createBufferSource();
+  s.buffer = k.buf;
+  s.loop = true;
+  s.loopStart = k.pre || 0;
+  s.loopEnd = k.loop ? s.loopStart + k.loop : 0;
+  link(s, G(e.ctx, k.level ?? 1), dest);
+  s.start(at, s.loopStart);
+  stops.push(s);
+  e.played[name] = (e.played[name] || 0) + 1;
+}
 // filtered noise with a percussive envelope: keys, knocks, thumps, clacks
 function noiseHit(e, at, f, q, type, attack, tau, level, dest, prio) {
   const end = at + attack + tau * 7 + 0.01;
@@ -589,6 +664,7 @@ function fmPing(e, at, f, ratio, index, tau, level, dest) {
 // a friction creak: a buzzy stick-slip pulse ringing a few modes of wood or panel
 function creak(e, at, from, to, dur, modes, level, p, dest) {
   const end = at + dur * 1.4 + 0.05;
+  if (takesOf(e, "creak")) return void shot(e, "creak", at, level, tempPan(e, p, dest, at + 2), e.rng);
   if (!claim(e, at, end)) return;
   const { ctx } = e;
   const o = ctx.createOscillator();
@@ -608,6 +684,7 @@ function creak(e, at, from, to, dur, modes, level, p, dest) {
 function book(e, at, r) {
   const out = tempPan(e, r.range(-0.8, 0.8), e.shots.room, at + 1);
   const lvl = r.range(0.12, 0.3);
+  if (shot(e, "book", at, lvl, out, r)) return;
   noiseHit(e, at, 360, 0.7, "lowpass", 0.002, 0.035, lvl, out);
   sine(e, at, r.range(120, 160), 0, 0.002, 0.04, lvl * 0.5, out);
   if (r.chance(0.35)) noiseHit(e, at + r.range(0.08, 0.16), 420, 0.7, "lowpass", 0.002, 0.025, lvl * 0.5, out);
@@ -616,6 +693,7 @@ function cough(e, at, r) {
   const out = tempPan(e, r.range(-0.9, 0.9), e.shots.room, at + 2);
   const f = r.range(420, 560);
   const lvl = r.range(0.05, 0.1);
+  if (shot(e, "cough", at, lvl, out, r)) return;
   for (let i = 0, t = at, n = r.int(1, 3); i < n; i++, t += r.range(0.22, 0.34)) {
     noiseHit(e, t, f, 1.3, "bandpass", 0.012, 0.075, lvl * (1 - i * 0.25), out);
     noiseHit(e, t, f * 2.9, 1.8, "bandpass", 0.01, 0.05, lvl * 0.4 * (1 - i * 0.25), out);
@@ -630,6 +708,7 @@ function steps(e, at, r) {
   for (let i = 0; i < n; i++) {
     const t = at + i * gap * r.range(0.96, 1.04);
     const out = tempPan(e, p0 + ((p1 - p0) * i) / n, e.shots.room, t + 0.4);
+    if (shot(e, "step", t, lvl, out, r)) continue;
     noiseHit(e, t, 520, 0.8, "lowpass", 0.003, 0.025, lvl, out);
     noiseHit(e, t + 0.03, 2100, 2, "bandpass", 0.002, 0.012, lvl * 0.25, out);
   }
@@ -637,12 +716,14 @@ function steps(e, at, r) {
 function door(e, at, r) {
   const out = tempPan(e, r.range(-1, 1), e.shots.room, at + 2);
   const lvl = r.range(0.15, 0.25);
+  if (shot(e, "door", at, lvl, out, r)) return;
   noiseHit(e, at, 2600, 3, "bandpass", 0.001, 0.005, lvl * 0.12, out);
   noiseHit(e, at + 0.05, 140, 0.8, "lowpass", 0.004, 0.11, lvl, out);
   sine(e, at + 0.05, 68, 60, 0.004, 0.14, lvl * 0.7, out);
 }
 // The night train: the car creaks, the points rattle, the engine calls far ahead.
 function points(e, at, r) {
+  if (shot(e, "points", at, 0.22, e.shots.room, r)) return;
   for (let i = 0, t = at, n = r.int(4, 7); i < n; i++, t += r.range(0.06, 0.22)) {
     const l = r.range(0.15, 0.3);
     noiseHit(e, t, 260, 1.2, "lowpass", 0.002, 0.04, l, e.shots.room);
@@ -650,6 +731,7 @@ function points(e, at, r) {
   }
 }
 function horn(e, at, r) {
+  if (shot(e, "horn", at, 0.017, e.shots.room, r)) return;
   const { ctx } = e;
   const dur = r.range(1.2, 2.2);
   const end = at + dur + 1.6;
@@ -678,6 +760,7 @@ function cup(e, at, r) {
   const out = tempPan(e, r.range(-0.9, 0.9), e.shots.room, at + 1.5);
   const f = r.range(1100, 2400);
   const lvl = 0.09 * (1.2 - far);
+  if (shot(e, "cup", at, lvl, out, r)) return;
   fmPing(e, at, f, r.pick([1.41, 1.73, 2.29, 2.76]), r.range(0.4, 1.2), r.range(0.05, 0.14) * (1.3 - far * 0.5), lvl, out);
   if (r.chance(0.5)) {
     const t = at + r.range(0.09, 0.3);
@@ -691,9 +774,11 @@ function stir(e, at, r) {
   const gap = r.range(0.2, 0.3);
   const out = tempPan(e, r.range(-0.8, 0.8), e.shots.room, at + n * gap + 1);
   const lvl = r.range(0.02, 0.04);
+  if (shot(e, "stir", at, lvl, out, r)) return;
   for (let i = 0; i < n; i++) fmPing(e, at + i * gap * r.range(0.85, 1.15), f * r.range(0.99, 1.01), 2.76, 0.35, 0.03, lvl * r.range(0.6, 1), out);
 }
 function knock(e, at, r) {
+  if (shot(e, "knock", at, 0.14, e.shots.room, r)) return;
   for (let i = 0, t = at, n = r.int(2, 3); i < n; i++, t += r.range(0.16, 0.24)) {
     const l = r.range(0.1, 0.18);
     noiseHit(e, t, 260, 0.8, "lowpass", 0.002, 0.03, l, e.shots.room);
@@ -702,6 +787,11 @@ function knock(e, at, r) {
 }
 function steam(e, at, r) {
   const { ctx } = e;
+  if (takesOf(e, "steam")) {
+    shot(e, "steam", at, 0.04, tempPan(e, r.range(-0.7, 0.7), e.shots.room, at + 10), r);
+    if (r.chance(0.6)) knock(e, at + 8 + r.range(1.5, 4), r);
+    return;
+  }
   const dur = r.range(5, 9);
   const end = at + dur + 1;
   if (!claim(e, at, end)) return;
@@ -736,12 +826,14 @@ function steam(e, at, r) {
 function drip(e, at, r) {
   const a = Math.sqrt(e.rainAmt);
   const out = tempPan(e, r.range(-0.95, 0.95), e.shots.rain, at + 0.5);
+  if (shot(e, "drip", at, 0.05 * a * r.range(0.3, 1), out, r)) return;
   const f = r.range(1700, 3600);
   sine(e, at, f, f * r.range(1.08, 1.3), 0.0005, r.range(0.008, 0.02), 0.05 * a * r.range(0.3, 1), out);
   noiseHit(e, at, 3000, 0.8, "bandpass", 0.0003, 0.002, 0.025 * a, out);
 }
 function thunder(e, at, r) {
   const { ctx } = e;
+  if (takesOf(e, "thunder")) return void shot(e, "thunder", at, r.range(0.25, 0.5), tempPan(e, r.range(-0.6, 0.6), e.shots.rain, at + 12), r);
   const dur = r.range(6, 10);
   const end = at + dur + 0.5;
   if (!claim(e, at, end)) return;
@@ -824,12 +916,19 @@ function rainBed(e) {
   return { hiss, body, patter, pg, lp, stops };
 }
 function applyRain(e, fade) {
-  const R = e.rainBed;
-  if (!R) return;
   const a = e.rainAmt;
-  const [h, b, p, bright] = RAIN[e.tone] || RAIN.library;
   const t = e.clock();
   const tau = Math.max(0.01, fade / 3);
+  // a room with recorded rain plays that, and the synthesised rain stays down
+  const rec = e.toneBed?.rain;
+  if (rec) rec.gain.setTargetAtTime(Math.pow(a, 1.3), t, tau);
+  else if (!e.rainBed && e.toneBed && (a > 0 || !e.pack)) {
+    e.rainBed = rainBed(e);
+    e.jobs.push(e.bake("patter").then((buf) => playLoop(e, buf, e.rainBed.pg, 1, e.rainBed.stops)));
+  }
+  const R = e.rainBed;
+  if (!R) return;
+  const [h, b, p, bright] = rec ? [0, 0, 0, 1] : RAIN[e.tone] || RAIN.library;
   R.hiss.gain.setTargetAtTime(0.42 * h * Math.pow(a, 1.4), t, tau);
   R.body.gain.setTargetAtTime(1.05 * b * Math.pow(a, 1.7), t, tau);
   R.patter.gain.setTargetAtTime(0.9 * p * Math.pow(a, 0.75), t, tau);
@@ -910,17 +1009,40 @@ function switchTone(e, fade) {
   const t = e.clock();
   const tone = e.tone;
   const old = e.toneBed;
-  if (old && old.tone === tone) return;
-  const bed = { tone, g: G(ctx, 0), stops: [], alive: true };
+  const rec = e.smp[tone]; // the room's recordings, once its part of the pack is in
+  if (old && old.tone === tone && old.rec === rec) return;
+  const bed = { tone, rec, g: G(ctx, 0), stops: [], alive: true };
   bed.g.connect(e.bed.room);
-  TONE_BEDS[tone](e, bed, t);
+  // A recorded loop comes round every half minute; a slow swell on top of it,
+  // with no period in common, never comes round the same.
+  const swell = (to) => {
+    const g = G(ctx);
+    lfo(ctx, 0.0113, 0.1, g.gain, t, bed.stops);
+    lfo(ctx, 0.0297, 0.07, g.gain, t, bed.stops);
+    g.connect(to);
+    return g;
+  };
+  if (rec?.air) playTake(e, "air", rec.air[0], swell(bed.g), bed.stops, t);
+  else TONE_BEDS[tone](e, bed, t);
+  if (rec?.rain) {
+    bed.rain = G(ctx, 0);
+    bed.rain.connect(e.bed.rain);
+    playTake(e, "rain", rec.rain[0], swell(bed.rain), bed.stops, t);
+  }
   bed.g.gain.setTargetAtTime(1, t, fade / 3);
   if (old) {
     old.alive = false;
     old.g.gain.setTargetAtTime(0, t, fade / 3);
+    old.rain?.gain.setTargetAtTime(0, t, fade / 3);
     e.later(() => {
       stopAll(old.stops);
       old.g.disconnect();
+      old.rain?.disconnect();
+      // a room left behind lets go of its decoded recordings
+      if (e.toneBed.tone !== old.tone) {
+        delete e.smp[old.tone];
+        delete e.parts[old.tone];
+      }
     }, fade * 2 + 0.5);
   }
   e.toneBed = bed;
@@ -936,8 +1058,9 @@ function switchTone(e, fade) {
 async function useSpace(e, tone, fade) {
   const { ctx } = e;
   const sp = SPACE[tone];
+  const own = e.toneBed?.rec ? 0.5 : 1; // recorded room sounds bring some of their own room
   for (const c of ["rain", "room", "keys", "pencil", "pages"])
-    e.sends[c].gain.setTargetAtTime(sp.wet * (c === "room" ? 1.3 : c === "rain" ? 0.7 : 1), e.clock(), fade / 3);
+    e.sends[c].gain.setTargetAtTime(sp.wet * (c === "room" ? 1.3 * own : c === "rain" ? 0.7 * own : 1), e.clock(), fade / 3);
   e.spaces[tone] ||= makeIR(ctx, sp, rngOf(hashSeed(tone) ^ e.seed), 2).then(async (ir) => {
     await breathe();
     const s = { inp: G(ctx, 0), merge: ctx.createConvolver() };
@@ -984,7 +1107,8 @@ const DESK = {
     const low = kind === 1 || kind === 2;
     const f = a.tone * (low ? 0.62 : r.range(0.92, 1.08)) * (1 - 0.3 * a.dist);
     const lvl = a.level * (kind === 2 ? 0.9 : low ? 0.7 : r.range(0.45, 0.75));
-    noiseHit(e, at, f, 0.9, "bandpass", 0.0006, low ? 0.008 : 0.0045, lvl, a.out);
+    if (!shot(e, "key", at, lvl, a.out, r, Math.sqrt(a.tone / 1800) * (low ? 0.84 : 1)))
+      noiseHit(e, at, f, 0.9, "bandpass", 0.0006, low ? 0.008 : 0.0045, lvl, a.out);
     return gap;
   },
   pencil(e, a, at) {
@@ -1017,16 +1141,25 @@ function stroke(e, a, at, dur) {
   const n = 18;
   const c = new Float32Array(n);
   const grain = a.pen ? 0.25 : 0.6;
-  const lvl = a.level * r.range(0.5, 1);
+  // recorded: a stroke is a slice of a take of steady writing, shaped the same way
+  const takes = takesOf(e, "pencil");
+  const k = takes && takes[a.pen ? 0 : takes.length - 1];
+  const lvl = a.level * r.range(0.5, 1) * (k ? (k.level ?? 1) : 1);
   for (let i = 1; i < n - 1; i++) c[i] = lvl * Math.pow(Math.sin((Math.PI * i) / (n - 1)), 0.5) * (1 - grain * r.next());
-  const s = noiseSrc(e, at, end);
-  link(s, bp, g, a.out);
+  const s = k ? ctx.createBufferSource() : noiseSrc(e, at, end);
+  if (k) {
+    s.buffer = k.buf;
+    s.start(at, r.next() * Math.max(0, k.buf.duration - 0.5), dur + 0.02);
+    e.played.pencil = (e.played.pencil || 0) + 1;
+    link(s, g, a.out);
+  } else link(s, bp, g, a.out);
   g.gain.setValueCurveAtTime(c, at, dur);
   s.onended = () => g.disconnect();
 }
 // a page turning: a rising and falling swish, then the soft flap as it lands
 function page(e, a, at) {
   const { r } = a;
+  if (shot(e, "page", at, a.level * 0.6, a.out, r)) return;
   const dur = r.range(0.3, 0.6);
   const end = at + dur + 0.25;
   if (!claim(e, at, end)) return;
@@ -1416,6 +1549,7 @@ function createRadio(e, station) {
     drive.oversample = "2x";
     link(pre, drive, G(ctx, 0.75), F(ctx, "lowpass", 9000, 0.5), F(ctx, "highpass", 40, 0.6), tape, glue, out, e.radioIn);
     const bus = { out, pre, stops };
+    if (e.tracks.length) return bus; // recorded tracks bring their own dust
     // vinyl: crackle and a faint surface hiss, after the tape so they don't wobble
     const vinyl = G(ctx, 0);
     vinyl.connect(out);
@@ -1434,7 +1568,30 @@ function createRadio(e, station) {
     link(noiseLoop(e, 7.7, t, stops), F(ctx, "bandpass", 3800, 0.4), G(ctx, 0.006), out);
     return bus;
   }
+  // A recorded track: its loop three times through, then the next one. It is
+  // imported and decoded when it comes on; if that fails the station goes
+  // back to playing its own.
+  function record(index, t) {
+    const trk = { rec: true, plan: { events: [] }, i: 0, stops: [], end: Infinity, gain: G(ctx, 0) };
+    trk.gain.connect(R.bus.out);
+    R.trk = trk;
+    e.jobs.push(
+      e.track(index % e.tracks.length).then((k) => {
+        if (R.trk !== trk) return;
+        if (!k) {
+          e.tracks = [];
+          R.stop();
+          return R.start();
+        }
+        const at = Math.max(t, e.clock() + 0.05);
+        playTake(e, "track", k, trk.gain, trk.stops, at);
+        trk.gain.gain.setTargetAtTime(1, at, 0.3);
+        trk.end = at + 3 * (k.loop || k.buf.duration);
+      }),
+    );
+  }
   function begin(index, t) {
+    if (e.tracks.length) return record(index, t);
     const plan = planOf(station.seed, index);
     const step = 15 / plan.bpm;
     const trk = { plan, i: 0, t0: t, step, swing: (2 * plan.swing - 1) * step, stops: [] };
@@ -1507,9 +1664,10 @@ function createRadio(e, station) {
       const ev = trk.plan.events[trk.i];
       if (!ev) {
         // the track has played out: a breath of crackle, then the next
-        const t = trk.end + 1.2;
+        // (a recorded loop fades under the one that follows it)
+        const t = trk.end + (trk.rec ? 0 : 1.2);
         if (t > horizon) return;
-        retire(trk, trk.end, 0.4);
+        retire(trk, trk.end, trk.rec ? 4 : 0.4);
         station.index++;
         begin(station.index, t);
         continue;
@@ -1578,9 +1736,10 @@ function wood(e, at, vel, p) {
 
 // ---- the engine
 
-function createEngine(ctx, { levels, seed, offline = false, station }) {
+function createEngine(ctx, { levels, seed, offline = false, station, pack = null }) {
   const e = {
-    ctx, offline, seed, sr: ctx.sampleRate, rng: rngOf(seed ^ 0x2f1e), fade: offline ? 0.01 : 3,
+    ctx, offline, seed, pack, sr: ctx.sampleRate, rng: rngOf(seed ^ 0x2f1e), fade: offline ? 0.01 : 3,
+    smp: {}, parts: {}, tracks: [], played: {},
     noise: null, voices: [], jobs: [], baked: {}, spaces: {}, verbs: [], virtual: 0, tone: "library", rainAmt: 0,
     agents: { keys: [], pencil: [], pages: [] }, serial: 0, toneShots: [], rainShots: [],
   };
@@ -1590,6 +1749,25 @@ function createEngine(ctx, { levels, seed, offline = false, station }) {
   };
   const BAKES = { patter: bakePatter, rails: bakeRails, murmur: bakeMurmur, crackle: bakeCrackle };
   e.bake = (name) => e.baked[name] || (e.baked[name] = BAKES[name](e));
+  // The pack's files decoded for this context; one that will not decode is
+  // left out, and synthesised.
+  const decoded = (files) => Promise.all(files.map((f) => ctx.decodeAudioData(f.data.slice(0)).then((buf) => ({ ...f, buf }), () => null)));
+  const soon = (job) => (offline ? job : Promise.race([job, new Promise((ok) => setTimeout(ok, PACK_WAIT * 1000))]));
+  // Bring in a part of the pack ("desk", or a room). Resolves when it is in,
+  // or after PACK_WAIT seconds; a room that comes in late takes over then.
+  e.load = (part) =>
+    soon(
+      (e.parts[part] ||= pack
+        .part(part)
+        .then(decoded)
+        .then((files) => {
+          if (!files.length) return void delete e.parts[part];
+          const takes = (e.smp[part] = {});
+          for (const f of files) if (f) (takes[f.name] ||= []).push(f);
+          if (part === e.tone && e.toneBed) switchTone(e, e.fade);
+        })),
+    );
+  e.track = (n) => pack.part(n).then(decoded).then((files) => files[0] || null);
   // master: mix -> high-pass -> master level -> limiter -> undo its makeup gain -> out
   e.mix = G(ctx);
   const master = G(ctx, curveOf(levels.master));
@@ -1639,7 +1817,9 @@ function createEngine(ctx, { levels, seed, offline = false, station }) {
 
   e.setTone = (tone, fade) => {
     e.tone = tone;
-    if (e.noise) switchTone(e, fade);
+    if (!e.noise) return;
+    if (pack) e.load(tone).then(() => e.tone === tone && switchTone(e, fade));
+    else switchTone(e, fade);
   };
   e.setRain = (a) => {
     e.rainAmt = clamp(Number(a) || 0, 0, 1);
@@ -1672,6 +1852,7 @@ function createEngine(ctx, { levels, seed, offline = false, station }) {
     const notes = CHIMES[kind];
     if (!notes) return;
     if (!offline) e.duck(DUCK[kind], 1.2);
+    if (shot(e, kind, at, 0.3, e.chimes, e.rng, 1, true)) return;
     if (kind === "arrive") {
       wood(e, at, 0.8, -0.2);
       wood(e, at + 0.13, 0.55, -0.15);
@@ -1693,15 +1874,15 @@ function createEngine(ctx, { levels, seed, offline = false, station }) {
   };
   e.prepare = async (want) => {
     e.noise = await noiseBuffer(ctx, LOOP, rngOf(seed ^ 0x6e01));
-    e.rainBed = rainBed(e);
     e.rainAmt = clamp(Number(want.rain) || 0, 0, 1);
     e.tone = TONES.includes(want.tone) ? want.tone : "library";
+    // the recordings of the desks and of this room, and the radio's list
+    if (pack) await Promise.all([e.load("desk"), e.load(e.tone), soon(pack.radio().then((list) => (e.tracks = list)))]);
     await breathe();
-    switchTone(e, e.fade);
+    switchTone(e, e.fade); // and the rain with it (applyRain)
     await breathe();
     e.setCrowd(want.crowd);
     e.rainShots = rainShots(e);
-    e.jobs.push(e.bake("patter").then((buf) => playLoop(e, buf, e.rainBed.pg, 1, e.rainBed.stops)));
     if (want.radio) e.radio.start();
     if (offline) for (let i = 0; i < e.jobs.length; i++) await e.jobs[i];
   };
@@ -1718,6 +1899,7 @@ export function createSound({ mix = {}, seed = 1 } = {}) {
   for (const k of Object.keys(levels)) if (Number.isFinite(mix[k])) levels[k] = clamp(mix[k], 0, 1);
   const want = { tone: "library", rain: 0, crowd: { typing: 0, writing: 0, reading: 0 }, radio: false };
   const station = { seed: seed >>> 0, index: 0 };
+  const pack = SOUND_PACK && !captureMode ? openPack(SOUND_PACK) : null; // nothing is imported until start()
   let ctx = null;
   let eng = null;
   let timer = 0;
@@ -1762,7 +1944,7 @@ export function createSound({ mix = {}, seed = 1 } = {}) {
         ctx = new AC();
       }
       const resumed = ctx.resume().catch(() => {}); // inside the gesture, before any await
-      eng = createEngine(ctx, { levels, seed: seed >>> 0, station });
+      eng = createEngine(ctx, { levels, seed: seed >>> 0, station, pack });
       document.addEventListener("visibilitychange", onVisible);
       await eng.prepare(want);
       arm();
@@ -1802,6 +1984,8 @@ export function createSound({ mix = {}, seed = 1 } = {}) {
         else station.index++;
       },
       track() {
+        const k = eng?.tracks.length && eng.tracks[station.index % eng.tracks.length];
+        if (k) return { title: k.title, bpm: k.bpm, key: k.key };
         const p = planOf(station.seed, station.index);
         return { title: p.title, bpm: p.bpm, key: p.key };
       },
@@ -1833,15 +2017,18 @@ export function createSound({ mix = {}, seed = 1 } = {}) {
       ctx = null;
       eng = null;
     },
+    // Dev hook: which parts of the pack are in, and how often each recorded sound has played.
+    recorded: () => (eng ? { parts: Object.keys(eng.smp), played: { ...eng.played } } : null),
     // Dev hook: render the same graph offline, for checks without ears.
-    // opts: { tone, rain, crowd, radio, track, levels, chimes: [[kind, at]], bed, sampleRate }.
-    // With bed ("patter" | "rails" | "murmur" | "crackle") it returns that baked loop.
+    // opts: { tone, rain, crowd, radio, track, levels, chimes: [[kind, at]], bed, sampleRate, pack }.
+    // With bed ("patter" | "rails" | "murmur" | "crackle") it returns that baked loop;
+    // pack: false renders the synthesis where there is a pack.
     async renderOffline(seconds = 8, o = {}) {
       if (captureMode || typeof OfflineAudioContext === "undefined") return null;
       const sr = o.sampleRate || 48000;
       const off = new OfflineAudioContext(2, Math.round(seconds * sr), sr);
       const s = (o.seed ?? seed) >>> 0;
-      const eo = createEngine(off, { levels: { ...levels, ...o.levels }, seed: s, offline: true, station: { seed: s, index: o.track || 0 } });
+      const eo = createEngine(off, { levels: { ...levels, ...o.levels }, seed: s, offline: true, station: { seed: s, index: o.track || 0 }, pack: o.pack === false ? null : pack });
       if (o.bed) return eo.bake(o.bed);
       await eo.prepare({ tone: o.tone || "library", rain: o.rain ?? 0.7, crowd: o.crowd || { typing: 2, writing: 3, reading: 4 }, radio: !!o.radio });
       for (const [kind, at] of o.chimes || []) eo.chime(kind, at);

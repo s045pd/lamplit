@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // deploy.mjs - put Lamplit online on your own Cloudflare account, in one
 // command, on the free plan. Node.js 22 or later, nothing else.
 //

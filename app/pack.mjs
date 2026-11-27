@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // pack.mjs - the files a browser needs, gathered for serve.mjs, deploy.mjs and
 // wrangler's build step. No dependencies, Node.js 22 or later.
 //

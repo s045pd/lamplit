@@ -1,4 +1,4 @@
-/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.3.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The simulated room the sample build shows: who sits where, what they look
 // like, where they are from, how long they have been at it, and a quiet
 // stream of things that happen (someone finishes a block and stretches,
