@@ -1,0 +1,32 @@
+{
+  // Rooms only: the study hall page is hosted elsewhere (your own site) and
+  // its mode.js points here:
+  //   export default { live: { rooms: "https://lamplit-rooms.<you>.workers.dev", ticket: null, signin: null } };
+  // Set ALLOWED_ORIGINS to that site's origin, and TICKET_SECRET to the secret
+  // your site signs tickets with if sitting down needs a sign-in.
+  //   npx wrangler deploy -c wrangler.rooms.jsonc
+  // Paths are for this repository's layout (worker.mjs in app/). The same
+  // with no wrangler:  node app/deploy.mjs --rooms-only
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "lamplit-rooms",
+  "main": "app/worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "StudyRoom" },
+      { "name": "LOBBY", "class_name": "Lobby" },
+      { "name": "QUOTA", "class_name": "Quota" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StudyRoom", "Lobby", "Quota"] }],
+  "ratelimits": [{ "name": "ROOM_REQUESTS", "namespace_id": "533002", "simple": { "limit": 60, "period": 60 } }],
+  "vars": {
+    // "ALLOWED_ORIGINS": "https://your-site.example",
+    // "DAILY_CAP": "2000",
+    // "TICKET_URL": "https://your-site.example/api/ticket",
+    // "SIGNIN_URL": "https://your-site.example/signin"
+  }
+  // npx wrangler secret put TICKET_SECRET -c wrangler.rooms.jsonc
+}

@@ -1,0 +1,50 @@
+{
+  // Lamplit, the live study hall: the page and its rooms in one Worker on
+  // your own Cloudflare account (the free plan is enough).
+  //   npx wrangler deploy        (or the "Deploy to Cloudflare" button)
+  // Paths are for this repository's layout: the page's files, worker.mjs and
+  // pack.mjs in app/, with _shared/ beside it. The build step gathers the
+  // page, the _shared/ modules it imports, and three.js and the fonts (from
+  // npm, pinned by SHA-512, or from a vendor/ folder with --vendor) into
+  // dist/assets.
+  // To host the page somewhere else and only the rooms here, use
+  // wrangler.rooms.jsonc. `npm run deploy` (node app/deploy.mjs) does the same as this file through
+  // the Cloudflare API, with no wrangler and no dependencies.
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "lamplit",
+  "main": "app/worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "build": { "command": "node app/pack.mjs --out dist/assets" },
+  "assets": {
+    "directory": "./dist/assets",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none",
+    // The Worker answers these first: the room API, the live mode.js (the
+    // static one says "sample"), the page itself (for its CSP) and the
+    // timer pages. Every other file is served without running the Worker.
+    "run_worker_first": ["/", "/index.html", "/mode.js", "/api/*", "/timer", "/timer/*", "/sitemap.xml", "/robots.txt"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "StudyRoom" },
+      { "name": "LOBBY", "class_name": "Lobby" },
+      { "name": "QUOTA", "class_name": "Quota" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StudyRoom", "Lobby", "Quota"] }],
+  // Optional: new sockets and new rooms per address (a daily hash of it).
+  // The namespace id is any positive number unique within your account.
+  "ratelimits": [{ "name": "ROOM_REQUESTS", "namespace_id": "533001", "simple": { "limit": 60, "period": 60 } }],
+  "vars": {
+    // All optional. Uncomment what you need:
+    // "ALLOWED_ORIGINS": "https://your-site.example",        // pages besides this Worker that may use the rooms
+    // "DAILY_CAP": "2000",                                   // sit-downs per UTC day; unset or 0 for no limit
+    // "TICKET_URL": "https://your-site.example/api/ticket",  // where the page POSTs for a signed ticket
+    // "SIGNIN_URL": "https://your-site.example/signin"       // where it sends people to sign in
+  }
+  // TICKET_SECRET (sitting down needs a ticket your site signed with it) is a
+  // secret, never a var:  npx wrangler secret put TICKET_SECRET
+}

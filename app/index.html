@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- Lamplit 1.0.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="generator" content="SkillBay study-with-me-rooms-3d 1.0.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Lamplit: Study Together in a Live 3D Study Hall</title>
+    <meta name="description" content="Sit down at a desk in a rainy reading room, a night train or a glasshouse café, start your focus timer, and study alongside people working right now. Ambience, a lo-fi desk radio and a seat in VR, all in the browser." />
+    <meta name="theme-color" content="#120e0b" />
+    <link rel="icon" href="/demos/_shared/icon.svg" />
+    <link rel="stylesheet" href="/vendor/fonts/fonts.css" />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="importmap">{"imports":{"three":"/vendor/three/three.module.js","three/addons/":"/vendor/three/addons/"}}</script>
+  </head>
+  <body>
+    <canvas id="scene" role="img" aria-label="A study hall drawn in 3D, with little figures working at lamp-lit desks"></canvas>
+    <div class="ui" id="ui"></div>
+    <div class="loader" id="loader" role="status" aria-live="polite">
+      <p class="loader-mark">Lamplit</p>
+      <p class="loader-step" id="loader-step">Lighting the lamps</p>
+      <span class="loader-bar"><span id="loader-fill"></span></span>
+    </div>
+    <div class="fallback" id="fallback" hidden>
+      <p><strong>Lamplit</strong> draws its study rooms with WebGL, which this browser or device has turned off. Turn on hardware acceleration, or open the page in another browser.</p>
+    </div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

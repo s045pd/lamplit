@@ -1,0 +1,39 @@
+{
+  "name": "lamplit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lamplit: a live 3D study hall. Take a desk, start your timer and study alongside people who are working right now, in a browser, on a phone or in a VR headset.",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/s045pd/lamplit.git"
+  },
+  "homepage": "https://skillbay.dev/skills/study-with-me-rooms-3d",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node app/serve.mjs",
+    "setup": "node app/deploy.mjs",
+    "deploy": "node app/deploy.mjs",
+    "build": "node app/pack.mjs --out dist/assets",
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "cloudflare": {
+    "bindings": {
+      "ROOMS": {
+        "description": "Each study room is one Durable Object with its own SQLite storage (free plan)."
+      },
+      "LOBBY": {
+        "description": "Knows which rooms have free desks, and opens a new room when they are all full."
+      },
+      "QUOTA": {
+        "description": "Counts sit-downs per UTC day when DAILY_CAP is set."
+      },
+      "TICKET_SECRET": {
+        "description": "Optional secret. Set it only if sitting down should need a ticket your own site signs (see DEPLOY.md). Leave it unset and anyone can take a desk."
+      }
+    }
+  }
+}
