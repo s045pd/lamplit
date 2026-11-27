@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // deploy.mjs - put Lamplit online on your own Cloudflare account, in one
 // command, on the free plan. Node.js 22 or later, nothing else.
 //
@@ -15,6 +15,10 @@
 //   node deploy.mjs --ticket-url <url> --signin-url <url>   told to the page in mode.js
 //   node deploy.mjs --daily-cap 2000       sit-downs per UTC day (0: no limit)
 //   node deploy.mjs --vendor <dir>         three.js and fonts from a folder instead of npm
+//   node deploy.mjs --brand brand.json     commercial edition: a brand (and sponsor) laid over
+//                                          pro/config.js for this hall; --brand off undoes it
+//   node deploy.mjs --admin-token ask      commercial edition: the owner's dashboard at /host.
+//                                          ask (type it, hidden; or ADMIN_TOKEN in CI), off (remove it)
 //   node deploy.mjs --dry-run              build ./dist and print the plan; nothing is sent
 //   node deploy.mjs --remove               delete the Worker and every room in it
 //   CLOUDFLARE_API_TOKEN=... node deploy.mjs --yes   no questions (CI)
@@ -32,7 +36,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { TYPES, siteFiles, guessVendor, specifiers, writeTree } from "./pack.mjs";
 
@@ -42,7 +46,7 @@ const SAVED = path.join(here, ".lamplit-deploy.json");
 const COMPATIBILITY_DATE = "2026-11-01";
 const CLASSES = ["StudyRoom", "Lobby", "Quota"];
 // Paths the Worker answers before the static files (the rest never wake it).
-const WORKER_FIRST = ["/", "/index.html", "/mode.js", "/api/*", "/timer", "/timer/*", "/sitemap.xml", "/robots.txt"];
+const WORKER_FIRST = ["/", "/index.html", "/mode.js", "/api/*", "/go/*", "/host", "/timer", "/timer/*", "/sitemap.xml", "/robots.txt"];
 const RATE = { limit: 60, period: 60 }; // new sockets and rooms per address
 const TOKEN_URL =
   "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=" +
@@ -69,7 +73,7 @@ const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(`--${name}`);
 const option = (name) => (argv.includes(`--${name}`) ? (argv[argv.indexOf(`--${name}`) + 1] ?? "") : undefined);
 if (flag("help")) {
-  const head = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 23);
+  const head = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 27);
   say(head.map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
   process.exit(0);
 }
@@ -130,9 +134,12 @@ const settings = {
   dailyCap: option("daily-cap") !== undefined ? Math.max(0, Math.floor(Number(option("daily-cap")) || 0)) : (saved.dailyCap ?? 0),
   ticketUrl: option("ticket-url") !== undefined ? checkUrl("ticket-url", option("ticket-url")) : (saved.ticketUrl ?? null),
   signinUrl: option("signin-url") !== undefined ? checkUrl("signin-url", option("signin-url")) : (saved.signinUrl ?? null),
+  brand: option("brand") !== undefined ? (option("brand") === "off" || !option("brand") ? null : path.resolve(option("brand"))) : (saved.brand ?? null),
 };
 for (const o of settings.allowedOrigins) if (!/^https?:\/\/[^/\s]+$/.test(o)) fail(`${o} is not an origin (like https://your-site.example).`);
 const secretChoice = option("ticket-secret"); // undefined: leave as it is
+const adminChoice = option("admin-token"); // the owner's dashboard: ask, off, or undefined to leave it
+if (adminChoice && !["ask", "off"].includes(adminChoice)) fail("--admin-token takes ask or off: the token never goes on the command line.");
 
 // --------------------------------------------------------- files to upload
 /** The Worker's modules: worker.mjs and what it imports, recursively. */
@@ -142,8 +149,11 @@ function moduleGraph(entry) {
     if (seen.has(name)) return;
     if (!existsSync(path.join(here, name))) fail(`worker.mjs needs ${name}, which is missing from ${here}.`);
     seen.add(name);
-    for (const spec of specifiers(readFileSync(path.join(here, name), "utf8")))
-      if (spec.startsWith("./")) visit(path.posix.normalize(spec));
+    for (const spec of specifiers(readFileSync(path.join(here, name), "utf8"))) {
+      if (!spec.startsWith(".")) continue;
+      const next = path.posix.normalize(path.posix.join(path.posix.dirname(name), spec));
+      if (!next.startsWith("..")) visit(next); // a path out of this folder is text in a page, not a module
+    }
   };
   visit(entry);
   return [...seen];
@@ -180,6 +190,25 @@ const vendorDir = guessVendor(here, option("vendor"));
 const { files: assets, missing } = settings.roomsOnly
   ? { files: new Map(), missing: [] }
   : await siteFiles({ here, vendorDir, host: true, offline: dry }).catch((error) => fail(error.message));
+if (settings.brand) {
+  // White-label from a JSON file: { brand: { name, line, ... }, sponsor: { ... } } (or just the brand's
+  // fields), laid over pro/config.js in what is uploaded. The file on disk stays as it is.
+  const config = path.join(here, "pro", "config.js");
+  if (!existsSync(config)) fail("--brand needs the commercial edition: this folder has no pro/config.js.");
+  let extra;
+  try {
+    extra = JSON.parse(readFileSync(settings.brand, "utf8"));
+  } catch (error) {
+    fail(`Could not read --brand ${settings.brand}: ${error.message}`);
+  }
+  const base = (await import(pathToFileURL(config).href)).default;
+  const merged = { ...base, brand: { ...base.brand, ...(extra.brand ?? (extra.sponsor === undefined ? extra : {})) } };
+  if (extra.sponsor !== undefined) merged.sponsor = extra.sponsor;
+  const source = Buffer.from(`// pro/config.js with ${path.basename(settings.brand)} laid over it (deploy.mjs --brand).\nexport default ${JSON.stringify(merged, null, 2)};\n`);
+  if (modules.includes("pro/config.js")) sources[modules.indexOf("pro/config.js")] = source;
+  if (assets.has("/pro/config.js")) assets.set("/pro/config.js", source);
+  ok(`Brand: ${merged.brand.name ?? "(name unchanged)"} from ${path.basename(settings.brand)}${merged.sponsor ? `, sponsor ${merged.sponsor.name}` : ""}.`);
+}
 const manifest = Object.fromEntries([...assets].map(([url, bytes]) => [url, { hash: assetHash(url, bytes), size: bytes.length }]));
 const version = createHash("sha256")
   .update(Buffer.concat(sources))
@@ -187,6 +216,7 @@ const version = createHash("sha256")
   .update(JSON.stringify(settings))
   .digest("hex")
   .slice(0, 12);
+if (adminChoice !== undefined && !modules.includes("pro/host.server.mjs")) fail("--admin-token needs the commercial edition (pro/host.server.mjs).");
 const zipped = gzipSync(Buffer.concat(sources)).length;
 const assetBytes = [...assets.values()].reduce((n, b) => n + b.length, 0);
 ok(
@@ -212,15 +242,17 @@ if (dry) {
       : { assets: { jwt: "<completion token from the upload>", config: { html_handling: "auto-trailing-slash", not_found_handling: "none", run_worker_first: WORKER_FIRST } } }),
   };
   const secret = secretChoice === undefined ? "unchanged" : secretChoice === "off" ? "removed" : "set (through the secrets API, never on disk)";
-  writeFileSync(path.join(dist, "plan.json"), JSON.stringify({ version, settings, ticketSecret: secret, metadata, modules, manifest, missing }, null, 2) + "\n");
+  const admin = adminChoice === undefined ? "unchanged" : adminChoice === "off" ? "removed" : "set (asked for without echo, never on disk)";
+  writeFileSync(path.join(dist, "plan.json"), JSON.stringify({ version, settings, ticketSecret: secret, adminToken: admin, metadata, modules, manifest, missing }, null, 2) + "\n");
   step("Plan (nothing was sent)");
   say(`  Worker      ${option("name") ?? saved.name ?? "lamplit"} on ${option("account") ?? saved.account ?? "the token's account"}`);
   say(`  Bindings    ROOMS → StudyRoom, LOBBY → Lobby, QUOTA → Quota (SQLite Durable Objects, migration v1)`);
   say(`              ${settings.roomsOnly ? "no ASSETS (rooms only)" : `ASSETS: ${assets.size} files`}, ROOM_REQUESTS: ${RATE.limit} per ${RATE.period} s per address`);
   say(`  Settings    ALLOWED_ORIGINS=${settings.allowedOrigins.join(",") || "(any)"} DAILY_CAP=${settings.dailyCap || "(none)"}`);
   say(`              TICKET_URL=${settings.ticketUrl ?? "(none)"} SIGNIN_URL=${settings.signinUrl ?? "(none)"} TICKET_SECRET: ${secret}`);
+  if (adminChoice !== undefined) say(`              ADMIN_TOKEN: ${admin}${adminChoice === "off" ? "" : " (the dashboard at /host)"}`);
   if (!settings.roomsOnly) say(`  Worker first ${WORKER_FIRST.join(" ")}`);
-  say(`  Steps       token → account → workers.dev subdomain → ${settings.roomsOnly ? "" : `${assets.size} files → `}worker.mjs → secret → address on → /api/health`);
+  say(`  Steps       token → account → workers.dev subdomain → ${settings.roomsOnly ? "" : `${assets.size} files → `}worker.mjs → secret${adminChoice === undefined ? "" : " → ADMIN_TOKEN secret"} → address on → /api/health`);
   if (missing.length) say(`  ${dim(`Would download first (no vendor folder, nothing cached): ${missing.join(", ")}`)}`);
   ok(`Wrote ${path.relative(process.cwd(), dist) || "dist"}/ (version ${version}): worker/, assets/ and plan.json. Nothing was uploaded.`);
   process.exit(0);
@@ -282,6 +314,12 @@ if (secretChoice !== undefined && secretChoice !== "off") {
     say(dim("Tip: --ticket-secret ask keeps the secret out of your shell history."));
   }
   if (!secret || secret.length < 16) fail("A ticket secret needs at least 16 characters.");
+}
+// The dashboard's token: typed without echo (or ADMIN_TOKEN in CI), never shown or stored.
+let adminToken = null;
+if (adminChoice !== undefined && adminChoice !== "off") {
+  adminToken = process.env.ADMIN_TOKEN || (await ask("Owner's token for the dashboard (16 characters or more):", { secret: true }));
+  if (!adminToken || adminToken.length < 16 || /\s/.test(adminToken)) fail("The owner's token needs 16 characters or more, no spaces.");
 }
 
 step("4. Address");
@@ -378,6 +416,15 @@ if (secretChoice === "off") {
     say(`  ${bold(secret)}`);
     say(dim("  Shown this once. Put the same value in your site's ticket signer; Cloudflare keeps the only other copy."));
   }
+}
+if (adminChoice === "off") {
+  const gone = await cf(token, "DELETE", `${A}/workers/scripts/${name}/secrets/ADMIN_TOKEN`);
+  if (!gone.ok && gone.status !== 404) fail(`Could not remove the owner's token: ${why(gone)}`);
+  ok("Owner's token removed: the dashboard is off.");
+} else if (adminToken) {
+  const set = await cf(token, "PUT", `${A}/workers/scripts/${name}/secrets`, { name: "ADMIN_TOKEN", text: adminToken, type: "secret_text" });
+  if (!set.ok) fail(`Could not set the owner's token: ${why(set)}`);
+  ok(`Owner's token set: the dashboard is at ${url}/host`);
 }
 
 const on = await cf(token, "POST", `${A}/workers/scripts/${name}/subdomain`, { enabled: true, previews_enabled: false });

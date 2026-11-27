@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Names, flags and the check every name passes before anyone else sees it.
 // Pure: no page, no clock, no randomness of its own (pass an rng in), so the
 // browser, the room server and the tests all run the same code.
@@ -49,7 +49,7 @@ const fold = (text) => text.toLowerCase().replace(/[0-9@$]/g, (c) => LEET[c] ?? 
  * Clean a name someone typed. Returns the name to show, or null when it
  * cannot be shown (empty after cleaning, a link, or a blocked word).
  */
-export function cleanName(text) {
+export function cleanName(text, max = NAME_MAX) {
   if (typeof text !== "string") return null;
   // drop control, format (zero-width, bidirectional) and private-use characters
   let s = text.normalize("NFC").replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu, "");
@@ -57,7 +57,7 @@ export function cleanName(text) {
   s = s.replace(/[^\p{L}\p{M}\p{N} .\-'_]/gu, "");
   s = s.replace(/\s+/g, " ").trim();
   const chars = Array.from(s);
-  if (chars.length > NAME_MAX) s = chars.slice(0, NAME_MAX).join("").trim();
+  if (chars.length > max) s = chars.slice(0, max).join("").trim();
   if (!s) return null;
   const folded = fold(s);
   const flat = folded.replace(/[^\p{L}]/gu, "");

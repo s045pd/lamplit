@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit: boot, the frame loop and the visit. It loads a room and the people
 // in it (simulated on the sample build, real on a live host), runs the camera,
 // the focus timer, the sound and the overlays (ui.js), and a seat in VR.
@@ -16,8 +16,10 @@ import { detectQuality, drawsInSoftware, createRenderer, createPost, createPace,
 import { createSample, SAMPLE_EPOCH } from "./sim.js";
 import * as Timer from "./timer.js";
 import { cleanName, generatedName } from "./names.js";
-import { LOOK_RANGES, cleanLook, randomLook } from "./protocol.js";
+import { ERRORS, LOOK_RANGES, cleanLook, randomLook } from "./protocol.js";
 import { createUI, personLine } from "./ui.js";
+import { createPlugins } from "./plugin-host.js";
+import PLUGINS from "./plugins.js";
 
 const params = new URLSearchParams(location.search);
 const canvas = document.getElementById("scene");
@@ -521,6 +523,10 @@ const NO_CROWD = {
 // -------------------------------------------------------------------- boot
 
 async function boot() {
+  // Optional features (plugins.js; none in the plain hall). They may adjust
+  // config.js before anything is drawn and are set up once the room stands.
+  const plug = createPlugins(PLUGINS, { config: CONFIG, params, mode: LIVE ? "live" : "sample", capture: captureMode, live: LIVE, store });
+  plug.configure();
   let renderer;
   try {
     renderer = createRenderer(canvas);
@@ -592,6 +598,7 @@ async function boot() {
       swatch: peopleModule?.swatch,
     },
     onAction: (name, value) => actions[name]?.(value),
+    onStage: (stage) => plug.emit("stage", { stage }),
   });
   if (devShot) ui.hidden(true);
   if (!document.fullscreenEnabled) ui.hideFullscreen();
@@ -660,6 +667,7 @@ async function boot() {
     ui.setPrivate(app.privateRoom);
     updateCounts();
     if (LIVE) watchLive(id);
+    plug.emit("room", { id, room });
     // Compile the room's and the figures' programs without blocking (the page
     // stays live under the cover), then draw one frame there, which uploads
     // the textures and the shadow map: the room is revealed already warm.
@@ -683,6 +691,7 @@ async function boot() {
     // in VR your own figure stays out of the way of your eyes
     if (person.id !== vr.hidden) app.crowd.upsert(person);
     app.room.setOccupied(person.seat, true);
+    if (!before) plug.emit("arrive", { person });
   }
   function hide(id) {
     const before = app.people.get(id);
@@ -692,6 +701,7 @@ async function boot() {
     shade.hot = SHADOW_HOT;
     if (!occupiedBy(before.seat, id)) app.room.setOccupied(before.seat, false);
     if (ui.personId === id) ui.hidePerson();
+    plug.emit("depart", { id, person: before });
   }
   const occupiedBy = (seat, except) => [...app.people.values()].some((p) => p.seat === seat && p.id !== except);
 
@@ -781,6 +791,7 @@ async function boot() {
     updateMe();
     app.sound?.chime("focus-start");
     ui.announce(`Focus block started: ${preset.focus} minutes.`);
+    plug.emit("seat", { person: app.me, room: app.roomId });
   }
 
   function standUp(toSummary = true) {
@@ -799,6 +810,8 @@ async function boot() {
     }
     if (toSummary) ui.summary({ ...summary, room: roomInfo(app.roomId).title });
     else ui.show("hall");
+    timerChanged();
+    plug.emit("unseat", { summary, room: app.roomId });
   }
 
   function setView(v) {
@@ -811,9 +824,20 @@ async function boot() {
 
   // --------------------------------------------------------------- timer
   const TITLE = document.title;
+  let timerKey = "idle";
+  /** Tell plugins when the timer's phase, running or waiting changes (not every second). */
+  function timerChanged() {
+    const t = app.timer;
+    const waiting = Boolean(t && t.phase === "focus" && !t.running && app.waitingSince);
+    const key = t ? `${t.phase}:${t.running}:${waiting}` : "idle";
+    if (key === timerKey) return;
+    timerKey = key;
+    plug.emit("timer", t ? { phase: t.phase, running: t.running, waiting, round: t.round } : { phase: "idle", running: false, waiting: false, round: 0 });
+  }
   function refreshTimer() {
     const t = app.timer;
     if (!t) return;
+    timerChanged();
     const at = now();
     const waiting = t.phase === "focus" && !t.running && Boolean(app.waitingSince);
     const left = waiting ? Timer.phaseLength(t, "focus") : Timer.remaining(t, at);
@@ -845,11 +869,13 @@ async function boot() {
         const long = state.phase === "long";
         if (!captureMode) ui.toast(`<b>${e.minutes} minutes</b> done. ${long ? "Time for a long break." : "Take a short break."}`, { tone: "gold" });
         ui.announce(`Focus block done: ${e.minutes} minutes. ${long ? "Long break." : "Short break."}`);
+        plug.emit("focus-done", { minutes: e.minutes, at: e.at, long, skipped: false });
       } else {
         app.sound?.chime("break-done");
         app.waitingSince = e.at;
         if (!captureMode) ui.toast("Break's over. Start the next block when you're ready.");
         ui.announce("Break over.");
+        plug.emit("break-done", { at: e.at });
       }
     }
     updateMe();
@@ -960,20 +986,22 @@ async function boot() {
     const profile = { name: app.profile.name, look: app.profile.look, flag: app.profile.flag ? "auto" : null, subject: app.profile.subject };
     const seated = once(live, "room");
     const failed = once(live, "err");
-    live.connect(room, { watch: false, profile, ticket });
+    live.connect(room, { watch: false, profile, ticket, hello: plug.hello() });
     const result = await Promise.race([seated.then(() => ({ ok: true })), failed, wait(12000).then(() => ({ code: "timeout" }))]);
     if (!result.ok) {
       if (result.code === "full" && retry < 2 && !app.privateRoom) {
         app.liveRoom = await live.seatIn(kind);
         return sitLive(retry + 1);
       }
-      ui.toast(
-        result.code === "ticket"
-          ? "Your seat pass ran out. Reload the page and try again."
-          : result.code === "full" && app.privateRoom
-            ? "Every desk in this private room is taken."
-            : "Couldn't get a seat just now. Try again in a moment.",
-      );
+      // a PIN is asked for by the team plugin; "removed" and "locked" say so themselves (bindLive)
+      if (!["pin", "removed", "locked"].includes(result.code))
+        ui.toast(
+          result.code === "ticket"
+            ? "Your seat pass ran out. Reload the page and try again."
+            : result.code === "full" && app.privateRoom
+              ? "Every desk in this private room is taken."
+              : "Couldn't get a seat just now. Try again in a moment.",
+        );
       live.connect(app.liveRoom ?? room, { watch: true });
       return false;
     }
@@ -1016,7 +1044,13 @@ async function boot() {
   }
 
   function bindLive(live) {
+    if (plug.count) {
+      for (const type of ["room", "join", "leave", "state", "seat", "done", "cheer", "err", "status"])
+        live.on(type, (data) => plug.emit("hub", { type, data }));
+      live.on("x", (m) => plug.message(m));
+    }
     live.on("room", (m) => {
+      plug.welcome(m?.x);
       // an invite link names the room's kind; if it was edited, the room knows
       if (app.privateRoom && m?.kind && m.kind !== app.roomId && ROOM_MODULES[m.kind] && !app.seated && !app.building) {
         app.roomId = m.kind;
@@ -1074,10 +1108,23 @@ async function boot() {
       }
     });
     live.on("err", (m) => {
-      if (m.code === "closed" && app.privateRoom && !app.seated) {
-        ui.toast("That private room has closed. Here are the public rooms.");
-        leavePrivate();
-      } else if (app.seated && ["full", "ticket", "busy"].includes(m.code)) {
+      if (m.code === "closed" && app.privateRoom && (!app.seated || m.message === ERRORS.closed)) {
+        // The private room ended: it expired, or the hall's owner closed it
+        // (a desk taken over from another tab says so in its own words).
+        if (!app.seated) {
+          ui.toast("That private room has closed. Here are the public rooms.");
+          return leavePrivate();
+        }
+        app.privateRoom = app.liveRoom = null;
+        setAddress();
+        ui.setPrivate(null);
+        standUp(false);
+        ui.toast("This private room has been closed. Here are the public rooms.");
+      } else if (m.code === "removed" || m.code === "locked") {
+        // a room's host (a server plugin) asked you to go
+        if (app.seated) standUp(false);
+        ui.toast(escapeText(m.message || "You were removed from this room."), { ms: 9000 });
+      } else if (app.seated && ["full", "ticket", "busy", "pin"].includes(m.code)) {
         // a reconnect that found the desk gone: stand up and say so
         standUp(false);
         ui.toast("You were away long enough to lose your desk. Take a seat again when you're ready.");
@@ -1183,7 +1230,10 @@ async function boot() {
           app.timer = Timer.start(state, at);
           app.waitingSince = 0;
           app.sound?.chime("focus-start");
-        } else if (e.minutes >= 1 && app.live) app.live.done(e.minutes);
+        } else if (e.minutes >= 1) {
+          app.live?.done(e.minutes);
+          plug.emit("focus-done", { minutes: e.minutes, at, long: state.phase === "long", skipped: true });
+        }
       updateMe();
       refreshTimer();
     },
@@ -1527,6 +1577,19 @@ async function boot() {
   // ---------------------------------------------------------------- start
   progress("Ready", 1);
   await fontsReady();
+  plug.setup({
+    THREE,
+    renderer,
+    scene,
+    camera,
+    clock: stage,
+    ui,
+    now,
+    act: (name, value) => actions[name]?.(value),
+    send: (id, data) => Boolean(app.live?.plugin(id, data)),
+    state: () => ({ stage: ui.stage, roomId: app.roomId, room: app.room, seated: app.seated, me: app.me, people: [...app.people.values()], timer: app.timer }),
+  });
+  plug.emit("room", { id: app.roomId, room: app.room });
   if (params.get("demo") === "seated") demoSeated();
   ui.show(devShot ? "none" : app.seated ? "seated" : "hall");
   stage.seek(Number(params.get("t")) || 0);
@@ -1544,6 +1607,7 @@ async function boot() {
     scaler,
     app,
     actions,
+    plugins: plug,
     get room() {
       return app.room;
     },

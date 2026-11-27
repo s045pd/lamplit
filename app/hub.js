@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // hub.js - the room server's logic, shared by the Cloudflare Worker
 // (worker.mjs) and the Node host (serve.mjs): one Hub per room, the Lobby
 // that knows which rooms have free desks, room tickets, origin checks and the
@@ -24,8 +24,12 @@
 //   now()                   the clock, ms
 //   fresh()                 { id, token, seed } from a secure random source
 //   report(summary)         optional: tell the lobby
-//                           { room, kind, cap, count, countries, private }
+//                           { room, kind, cap, count, countries, private, sat }
+//                           (sat: sit-downs since the last report, when any)
 //   sat()                   optional: a new person sat down (the daily cap)
+//   plug                    optional: { map, save() }, the room's small storage
+//                           for server plugins (see "plugins" below)
+//   env                     optional: the host's settings and secrets, for plugins
 //
 // A connection (conn) is any object the host uses for a socket. Its info: { sit, pl, cc, at } where sit is what it may do
 // ("ok", "watch", "ticket": needs a ticket, "busy": the day's cap is reached),
@@ -33,7 +37,8 @@
 // p (the person), tok (rejoin token), ff (since when this focus is counted),
 // fa (focus ms seen before that, not yet counted done), fe (when focus last
 // ended), dn (1: this block is counted done), lc (last cheer sent) and ci
-// (cheers received in the last minute).
+// (cheers received in the last minute). Server plugins keep their own small
+// value per connection under x[plugin id].
 
 import {
   LIMITS,
@@ -81,7 +86,9 @@ export function secureFresh() {
 }
 
 export class Hub {
-  constructor({ id, kind, cap, isPrivate = false, saved = null, transport, limits = LIMITS }) {
+  constructor({ id, kind, cap, isPrivate = false, saved = null, transport, limits = LIMITS, plugins = [] }) {
+    this.plugins = plugins;
+    this.plug = transport.plug ?? { map: new Map(), save() {} };
     this.id = id;
     this.kind = kind;
     this.cap = cap;
@@ -123,7 +130,89 @@ export class Hub {
     return this.roster().length;
   }
   roomMessage(you, token, now) {
-    return { t: "room", now, you, token, kind: this.kind, cap: this.cap, people: this.people() };
+    const msg = { t: "room", now, you, token, kind: this.kind, cap: this.cap, people: this.people() };
+    // what each plugin says about this room (a PIN is needed, who hosts, ...)
+    for (const plugin of this.plugins) {
+      const said = plugin.welcome?.(this.ctx(plugin, null, now));
+      if (said != null) (msg.x ??= {})[plugin.id] = said;
+    }
+    return msg;
+  }
+
+  // ------------------------------------------------------------ plugins
+  /** What a plugin's hook is handed: the room, its storage, and ways to answer. */
+  ctx(plugin, entry, now = this.t.now()) {
+    const { conn = null, info = null } = entry ?? {};
+    const frame = (d, from) => JSON.stringify(from ? { t: "x", p: plugin.id, d, from } : { t: "x", p: plugin.id, d });
+    return {
+      now,
+      env: this.t.env ?? {},
+      room: {
+        id: this.id,
+        kind: this.kind,
+        cap: this.cap,
+        private: this.isPrivate,
+        count: () => this.count(),
+        people: () => this.people(),
+        kick: (id, message) => this.kick(id, message),
+        close: () => this.shut(),
+      },
+      store: plugStore(this.plug, plugin.id),
+      /** The person on this connection, or null for someone only looking in. */
+      me: info?.p ? publicPerson(info.p) : null,
+      /** This plugin's small value on this connection (kept through a reconnect). */
+      get: () => info?.x?.[plugin.id] ?? null,
+      set: (value) => {
+        if (!info) return;
+        info.x = { ...info.x, [plugin.id]: value };
+        if (conn) this.t.bind(conn, info);
+      },
+      reply: (d) => conn && this.t.send(conn, frame(d)),
+      broadcast: (d, { from = null, others = false } = {}) => {
+        const text = frame(d, from);
+        for (const c of this.entries()) if (!(others && c.conn === conn)) this.t.send(c.conn, text);
+      },
+      sendTo: (id, d) => {
+        const to = this.entries().find((c) => c.info?.p?.id === id);
+        if (to) this.t.send(to.conn, frame(d));
+        return Boolean(to);
+      },
+    };
+  }
+
+  /** Ask every plugin that has `hook`; the first { deny } or true wins. */
+  ask(hook, entry, payload, now) {
+    for (const plugin of this.plugins) {
+      if (!plugin[hook]) continue;
+      const said = plugin[hook](this.ctx(plugin, entry, now), payload);
+      if (said === true || said?.deny) return said;
+    }
+    return null;
+  }
+
+  refuse(conn, said) {
+    this.err(conn, typeof said.deny === "string" && said.deny in ERRORS ? said.deny : "bad", said.message);
+  }
+
+  /** Take someone out of the room now (a host's request, through a plugin). */
+  kick(id, message) {
+    const now = this.t.now();
+    const r = this.roster().find((x) => x.info.p.id === id);
+    if (!r) return false;
+    if (r.conn) {
+      this.gone.add(r.conn);
+      this.buckets.delete(r.conn);
+      this.t.bind(r.conn, { closing: true });
+      this.err(r.conn, "removed", message);
+      this.t.close(r.conn, 4003, "removed");
+    } else {
+      this.away.delete(id);
+      this.save();
+    }
+    this.broadcast({ t: "leave", id });
+    this.ask("left", null, { person: publicPerson(r.info.p), why: "removed" }, now);
+    this.dirty(now);
+    return true;
   }
 
   // ------------------------------------------------------------ input
@@ -161,7 +250,20 @@ export class Hub {
     const m = read.msg;
     if (m.t === "hi") return this.hi(entry, m, now);
     if (m.t === "bye") return this.bye(entry, now);
+    if (m.t === "x") {
+      // a page plugin talking to its server half; watchers may, too
+      const plugin = this.plugins.find((p) => p.id === m.p && p.message);
+      if (!plugin) return this.err(conn, "bad", "Nothing here takes that message.");
+      const said = plugin.message(this.ctx(plugin, entry, now), m.d);
+      return said?.deny ? this.refuse(conn, said) : undefined;
+    }
     if (!entry.info?.p) return this.err(conn, "bad", "Sit down first.");
+    if (this.plugins.length) {
+      // plugins may refuse a message, or handle it themselves
+      const said = this.ask("filter", entry, m, now);
+      if (said?.deny) return this.refuse(conn, said);
+      if (said === true) return;
+    }
     if (m.t === "state") return this.state(entry, m, now);
     if (m.t === "done") return this.done(entry, m, now);
     if (m.t === "cheer") return this.cheer(entry, m, now);
@@ -209,6 +311,7 @@ export class Hub {
       if (a.until > now) continue;
       this.away.delete(id);
       this.broadcast({ t: "leave", id });
+      this.ask("left", null, { person: publicPerson(a.p), why: "gone" }, now);
       left = true;
     }
     if (left) {
@@ -246,6 +349,14 @@ export class Hub {
       return;
     }
     if (info.sit === "watch") return this.err(conn, "bad", "This connection only looks in.");
+    if (this.plugins.length) {
+      // plugins may turn someone away before a desk is found (a PIN, a smaller cap)
+      const hello = (plugin) => m.x?.[plugin.id] ?? null;
+      for (const plugin of this.plugins) {
+        const said = plugin.join?.(this.ctx(plugin, { conn, info }, now), { profile, hello: hello(plugin), token: m.token ?? null });
+        if (said?.deny) return this.refuse(conn, said);
+      }
+    }
     // Coming back: the ticket's player, or the rejoin token (from the same player).
     const roster = this.roster();
     let back = info.pl ? roster.find((r) => r.info.pl === info.pl) : null;
@@ -267,6 +378,7 @@ export class Hub {
         this.save();
       }
       const next = { ...rec, sit: "ok", pl: rec.pl ?? info.pl, cc: info.cc ?? rec.cc, at: now, p: { ...rec.p, ...profile } };
+      if (info.x) next.x = { ...rec.x, ...info.x };
       this.t.bind(conn, next);
       this.t.send(conn, JSON.stringify(this.roomMessage(next.p.id, next.tok, now)));
       this.broadcast({ t: "join", person: publicPerson(next.p) }, conn);
@@ -287,10 +399,13 @@ export class Hub {
     while (ids.has(f.id)) f = this.t.fresh();
     const p = { id: f.id, seat, ...profile, state: "focus", since: now, plan: DEFAULT_PLAN };
     const next = { sit: "ok", pl: info.pl, cc: info.cc, at: now, p, tok: f.token, ff: now, fa: 0, fe: 0, dn: 0, lc: 0, ci: [] };
+    if (info.x) next.x = info.x;
     this.t.bind(conn, next);
     this.t.send(conn, JSON.stringify(this.roomMessage(p.id, f.token, now)));
     this.broadcast({ t: "join", person: publicPerson(p) }, conn);
+    this.ask("joined", { conn, info: next }, { person: publicPerson(p), token: f.token }, now);
     this.t.sat?.();
+    this.sats = (this.sats ?? 0) + 1;
     if (this.isPrivate && this.openUntil != null) {
       this.openUntil = null;
       this.save();
@@ -362,6 +477,7 @@ export class Hub {
     this.t.bind(conn, { closing: true });
     if (info?.p) {
       this.broadcast({ t: "leave", id: info.p.id });
+      this.ask("left", null, { person: publicPerson(info.p), why: "bye" }, now);
       this.dirty(now);
     }
     this.t.close(conn, 1000, "Bye");
@@ -409,7 +525,9 @@ export class Hub {
     this.reportDue = null;
     const countries = new Set();
     for (const r of this.roster()) if (r.info.p.flag) countries.add(r.info.p.flag);
-    this.t.report?.({ room: this.id, kind: this.kind, cap: this.cap, count, countries: [...countries], private: this.isPrivate });
+    const sat = this.sats ? { sat: this.sats } : null;
+    this.sats = 0;
+    this.t.report?.({ room: this.id, kind: this.kind, cap: this.cap, count, countries: [...countries], private: this.isPrivate, ...sat });
   }
 
   /** Ask the host to call tick() by the earliest time anything is due. */
@@ -430,6 +548,7 @@ export class Hub {
   /** An empty private room past its time: everyone still looking in is told, and it is forgotten. */
   expire() {
     for (const c of this.entries()) {
+      this.gone.add(c.conn);
       this.err(c.conn, "closed");
       this.t.close(c.conn, 4004, "closed");
     }
@@ -437,6 +556,137 @@ export class Hub {
     this.away.clear();
     this.t.wipe();
   }
+
+  /** Close a private room now, people in it or not, as when it expires (an owner, through a plugin's room.close()). */
+  shut() {
+    if (!this.isPrivate || !this.live) return false;
+    this.report(this.t.now(), 0);
+    this.expire();
+    return true;
+  }
+}
+
+// ---------------------------------------------------------------- plugins
+// Optional features on the server (plugins.server.mjs lists them; none in the
+// plain server). A server plugin is a plain object, every part optional:
+//
+//   export default {
+//     id: "team",            // the same id as its page half (plugin-host.js)
+//     // In a room. ctx: { now, env, room: { id, kind, cap, private, count(), people(), kick(id, message),
+//     //   close(): ends a private room now, false in a public one },
+//     //   store, me, get(), set(value), reply(d), broadcast(d, { from, others }), sendTo(personId, d) }
+//     join(ctx, { profile, hello, token })  someone asks for a desk; hello is what the page plugin sent
+//                                     along, token the rejoin token they came back with (or null).
+//                                     Return { deny: "full" | "bad" | ..., message } to turn them away.
+//     joined(ctx, { person, token })  they have a desk (token: their rejoin token, to recognise them later)
+//     left(ctx, { person, why })      why: "bye", "gone" (dropped, grace over) or "removed"
+//     message(ctx, d)                 the page plugin's net.send(d); { deny, message } answers with an error
+//     filter(ctx, msg)                any core message from a seated person (state, done, cheer, seat):
+//                                     { deny, message } refuses it, true means "handled, core skips it"
+//     welcome(ctx)                    small JSON about the room, sent with every `room` message
+//     // Outside rooms:
+//     routes: [{ method: "GET", path: "/go/thing", scope: "hall" | "room", handle(ctx) }]
+//                                     ctx: { now, env, method, url, query, header(name), body (text, 4 KB at most),
+//                                     store, lobby() (hall scope), room (room scope, as above plus broadcast),
+//                                     json(body, status), text(body, status), redirect(url, status) }
+//                                     A "room" route is called with ?room=<id> and runs inside that room.
+//                                     handle may return a promise (a pause before a refusal).
+//     report(ctx, r)                  in the lobby, a room's report as it arrives; ctx: { now, env, store } (hall-wide)
+//     page(html, { kind, url, env })  kind "index" or "timer": return the HTML to serve instead
+//   };
+//
+// Hooks are synchronous. store is this plugin's small storage (JSON values):
+// per room inside a room (forgotten with the room), hall-wide in a "hall"
+// route. get(key, fallback), set(key, value), add(key, n) -> the new number,
+// delete(key), keys(prefix), of(pluginId) -> another plugin's store. On
+// Cloudflare it is kept in the Durable Object's storage; on serve.mjs in memory.
+
+const STORE_KEYS = 2000;
+const STORE_VALUE = 8192;
+
+/** A plugin's view of a host's small storage: { map: Map, save() }. */
+export function plugStore(plug, scope) {
+  const k = (key) => `${scope}:${key}`;
+  return {
+    get: (key, fallback = null) => (plug.map.has(k(key)) ? plug.map.get(k(key)) : fallback),
+    set(key, value) {
+      if (!plug.map.has(k(key)) && plug.map.size >= STORE_KEYS) throw new Error("plugin storage is full");
+      if (JSON.stringify(value).length > STORE_VALUE) throw new Error("that value is too big for plugin storage");
+      plug.map.set(k(key), value);
+      plug.save();
+    },
+    add(key, n = 1) {
+      const next = (Number(plug.map.get(k(key))) || 0) + n;
+      this.set(key, next);
+      return next;
+    },
+    delete(key) {
+      if (plug.map.delete(k(key))) plug.save();
+    },
+    keys: (prefix = "") => [...plug.map.keys()].filter((key) => key.startsWith(k(prefix))).map((key) => key.slice(scope.length + 1)),
+    of: (other) => plugStore(plug, other),
+  };
+}
+
+/** The plugin route for a request: { plugin, route, index } or null. */
+export function matchRoute(plugins, method, pathname) {
+  for (const plugin of plugins)
+    for (const [index, route] of (plugin.routes ?? []).entries())
+      if (route.path === pathname && (route.method ?? "GET") === method) return { plugin, route, index };
+  return null;
+}
+
+/** The headers a plugin route may read (never cookies). */
+export const routeHeaders = (get) =>
+  Object.fromEntries(["authorization", "content-type", "origin", "referer", "user-agent", "accept"].map((name) => [name, get(name) ?? null]));
+
+/**
+ * Run a plugin route where its storage lives. req: { method, url, headers
+ * (plain object), body }; where: { plug, env, now, lobby?, hub? }. Returns
+ * { status, headers, body } for the host to send.
+ */
+export function runRoute({ plugin, route }, req, where) {
+  const url = new URL(req.url);
+  const out = (status, body, headers) => ({ status, body, headers: { "cache-control": "no-store", ...headers } });
+  const hub = where.hub ?? null;
+  const ctx = {
+    now: where.now,
+    env: where.env ?? {},
+    method: req.method,
+    url,
+    query: url.searchParams,
+    header: (name) => req.headers?.[name.toLowerCase()] ?? null,
+    body: req.body ?? "",
+    store: plugStore(where.plug, plugin.id),
+    lobby: where.lobby ?? (() => null),
+    room: hub ? { ...hub.ctx(plugin, null, where.now).room, broadcast: (d) => hub.ctx(plugin, null, where.now).broadcast(d) } : null,
+    json: (body, status = 200) => out(status, JSON.stringify(body), { "content-type": "application/json; charset=utf-8" }),
+    text: (body, status = 200) => out(status, String(body), { "content-type": "text/plain; charset=utf-8" }),
+    redirect: (to, status = 302) => out(status, "", { location: String(to) }),
+  };
+  try {
+    return route.handle(ctx) ?? ctx.text("Not found\n", 404);
+  } catch (error) {
+    console.error(error);
+    return ctx.json({ error: "bad", message: "Something went wrong here." }, 500);
+  }
+}
+
+/** A room's report reached the lobby: tell the plugins that count things. where: { plug, env, now }. */
+export function plugReport(plugins, r, where) {
+  for (const plugin of plugins) {
+    try {
+      plugin.report?.({ now: where.now, env: where.env ?? {}, store: plugStore(where.plug, plugin.id) }, r);
+    } catch (error) {
+      console.error(error);
+    }
+  }
+}
+
+/** Let plugins rewrite a page (white-label): kind "index" or "timer". */
+export function plugPage(plugins, html, about) {
+  for (const plugin of plugins) if (plugin.page) html = plugin.page(html, about) ?? html;
+  return html;
 }
 
 // ------------------------------------------------------------------ lobby
@@ -522,6 +772,12 @@ export class Lobby {
     }
     this.holds.set(best, [...(this.holds.get(best) ?? []), now]);
     return best;
+  }
+
+  /** Every room the lobby knows, private ones too: for a host's own dashboard, never for the page. */
+  all(now) {
+    this.prune(now);
+    return [...this.rooms].map(([id, r]) => ({ id, kind: r.kind, count: r.count, cap: r.cap, private: r.private }));
   }
 
   save() {

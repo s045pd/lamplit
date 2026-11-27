@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // SkillBay demo stage runtime, version 1. MIT License.
 //
 // One small clock shared by every public demo so that people get a smooth

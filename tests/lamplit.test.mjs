@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit's core, tested where it lives: the wall-time timer, the name
 // filter, the looks and the wire protocol, one study room (hub.js) on a fake
 // clock, the lobby, and the seat tickets a site signs. No network, nothing to
@@ -157,4 +157,21 @@ test("seat tickets: signed by your site, read by the rooms, refused when forged 
   assert.equal(await readTicket(secret, ticket, now + 11 * MIN), null);
   assert.ok(originAllowed("https://my.site", "https://rooms.example", ["https://my.site"]));
   assert.ok(!originAllowed("https://evil.example", "https://rooms.example", ["https://my.site"]));
+});
+
+test("the hall has no plugins: both registries are empty, and a room runs without them", async () => {
+  const { existsSync } = await import("node:fs");
+  assert.deepEqual((await import("../app/plugins.js")).default, []);
+  assert.deepEqual((await import("../app/plugins.server.mjs")).default, []);
+  assert.equal(existsSync(new URL("../app/pro", import.meta.url)), false, "the commercial edition is not in this repository");
+  const { createPlugins } = await import("../app/plugin-host.js");
+  const host = createPlugins([], { config: CONFIG, params: new URLSearchParams(), mode: "sample", capture: false, live: null, store: null });
+  assert.equal(host.count, 0);
+  host.configure();
+  host.emit("timer", { phase: "focus" });
+  assert.equal(host.hello(), undefined);
+  const r = room({ cap: 2 });
+  const a = r.sit("Ada");
+  r.hub.receive(a, JSON.stringify({ t: "x", p: "team", d: {} }));
+  assert.equal(r.msgs(a).at(-1).t, "err", "nothing here takes plugin messages");
 });

@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // What a figure looks like, as small integers: the same numbers go over the
 // wire, sit in a socket's attachment on the server and pick the figure's
 // colours and shapes in people.js. Pure, shared by the page and the server.
@@ -60,6 +60,8 @@ export function cleanLook(input) {
 //   cheer { to, kind }   kind: an id from config.cheers
 //   seat  { seat }       move to a free desk
 //   bye   {}             leave now, with no grace period
+//   x     { p, d }       for the server plugin `p` (plugins.server.mjs); d is
+//                        any small JSON. hi may carry x: { [plugin]: data } too.
 //   "ping"               plain text every 30 s; the room answers "pong"
 //
 // Room -> page
@@ -69,6 +71,8 @@ export function cleanLook(input) {
 //                        an id you already have is updated in place
 //   leave { id }   state { id, state, since, plan }   done { id, minutes }
 //   cheer { from, to, kind }   seat { id, seat }   err { code, message }
+//   x     { p, d, from? }      from the server plugin `p`; `room` may carry
+//                              x: { [plugin]: what it says about this room }
 //
 // person = { id, seat, name, look, flag, subject, state, since, plan }
 
@@ -108,6 +112,9 @@ export const ERRORS = Object.freeze({
   bad: "The room could not read that.",
   origin: "This page is not allowed to use these rooms.",
   closed: "This room is closed.",
+  removed: "The host removed you from this room.",
+  pin: "This room needs a PIN.",
+  locked: "The host has locked this room.",
 });
 
 export const STATES = Object.freeze(["focus", "break", "away"]);
@@ -123,6 +130,7 @@ const PRIVATE_ID = /^p-[A-HJ-NP-Z2-9]{6}$/;
 const PUBLIC_ID = /^([a-z]{1,24})-([1-9][0-9]{0,2})$/;
 export const PERSON_ID = /^[a-km-np-z2-9]{8}$/;
 export const TOKEN = /^[A-Za-z0-9_-]{22,64}$/;
+export const PLUGIN_ID = /^[a-z][a-z0-9-]{0,23}$/;
 
 export const validKind = (kind) => (typeof kind === "string" && Object.hasOwn(SEATS, kind) ? kind : null);
 
@@ -225,6 +233,10 @@ export function readClient(text) {
         if (typeof data.token !== "string" || !TOKEN.test(data.token)) return bad("That rejoin token is not one of ours.");
         msg.token = data.token;
       }
+      if (data.x != null) {
+        if (!isPlain(data.x)) return bad("x must be an object.");
+        msg.x = data.x;
+      }
       return { msg };
     }
     case "state": {
@@ -245,6 +257,9 @@ export function readClient(text) {
       return { msg: { t: "seat", seat: data.seat } };
     case "bye":
       return { msg: { t: "bye" } };
+    case "x":
+      if (typeof data.p !== "string" || !PLUGIN_ID.test(data.p)) return bad("Which plugin?");
+      return { msg: { t: "x", p: data.p, d: data.d ?? null } };
     default:
       return bad("Unknown message.");
   }

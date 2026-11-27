@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit's overlays, drawn as paper cards on the room: the hall card (choose
 // a room, take a seat or just watch), the desk card (your name, your figure,
 // what you are working on, your timer), the timer while you study, the dock,
@@ -43,8 +43,9 @@ const PHASE_LABEL = { idle: "Ready", focus: "Focus", rest: "Short break", long: 
  * @param {boolean} o.capture
  * @param {{ LOOK_LABELS?: object, swatch?: Function, LOOKS?: object }} o.looks  from people.js
  * @param {(name: string, value?: any) => void} o.onAction
+ * @param {(stage: string) => void} [o.onStage]  told whenever show() changes the overlays
  */
-export function createUI({ config, mode, capture, looks, onAction }) {
+export function createUI({ config, mode, capture, looks, onAction, onStage }) {
   const root = document.getElementById("ui");
   const act = (name, value) => onAction(name, value);
   const brand = config.brand;
@@ -91,6 +92,7 @@ export function createUI({ config, mode, capture, looks, onAction }) {
         </div>
       </div>
       <p class="note" data-k="note">${isLive ? "" : esc(brand.sampleNote)}</p>
+      <div data-k="hall-extra" hidden></div>
     </section>
 
     <section class="card setup" data-k="setup" aria-labelledby="setup-title" hidden>
@@ -326,7 +328,7 @@ export function createUI({ config, mode, capture, looks, onAction }) {
     el["flag-row"].hidden = !isLive;
     el["setup-note"].textContent = isLive
       ? "Others see your name, your figure, what you are working on and how long you have been at it. Nothing else."
-      : "This sample room is simulated; on a live Lamplit everyone else here is a real person.";
+      : `This sample room is simulated; on a live ${brand.name} everyone else here is a real person.`;
     drawLookRows();
     paintPortrait();
   }
@@ -433,7 +435,10 @@ export function createUI({ config, mode, capture, looks, onAction }) {
       if (stage !== "seated" && stage !== "watching") api.mixer(false);
       el.leave.textContent = stage === "watching" ? "Back" : "Leave";
       if (stage === "setup") setTimeout(() => el.name.focus({ preventScroll: true }), 50);
+      onStage?.(stage);
     },
+    /** A core element plugins may add to (plugin-host.js): root, wordmark, title, tools, hall, hall-extra, timer, dock, summary. */
+    slot: (name) => (name === "root" ? root : name === "wordmark" || name === "title" ? root.querySelector(`.${name}`) : (el[name] ?? null)),
     get stage() {
       return current;
     },

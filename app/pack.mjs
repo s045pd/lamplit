@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // pack.mjs - the files a browser needs, gathered for serve.mjs, deploy.mjs and
 // wrangler's build step. No dependencies, Node.js 22 or later.
 //
 //   node pack.mjs --out dist/assets [--vendor <dir>]   write them to a folder
 //
 // The page's own files sit in this folder (never .mjs server code, dotfiles or
-// mode.js when building for a host: a host answers /mode.js itself). The
+// mode.js when building for a host: a host answers /mode.js itself), and the
+// commercial edition's page files in pro/ when that folder is there. The
 // shared runtime it imports sits in _shared/, beside this folder (the
 // SkillBay site and the download package) or inside it (the open-source
 // repository). three.js and the fonts the page names come from a vendor
@@ -50,12 +51,19 @@ export const TYPES = {
   ".svg": "image/svg+xml",
   ".json": "application/json; charset=utf-8",
   ".woff2": "font/woff2",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
   ".txt": "text/plain; charset=utf-8",
   ".xml": "application/xml; charset=utf-8",
 };
 
 /** Files of this folder a browser loads. Never server code (.mjs), dotfiles or package files. */
 export const isPageFile = (name) => !name.startsWith(".") && /\.(html|js|css|svg)$/.test(name);
+/** Files of pro/ a browser loads: plugin scripts and styles, a logo, a favicon, a share image. */
+export const isProFile = (name) => !name.startsWith(".") && /\.(js|css|svg|png|jpe?g|webp|ico)$/.test(name);
 
 /** The shared runtime folder: beside this folder, or inside it in the repository layout. */
 export function sharedDir(here) {
@@ -81,6 +89,8 @@ export function pageFiles(here, { host = false } = {}) {
     if (!isPageFile(name) || (host && name === "mode.js")) continue;
     out.set(`/${name}`, readFileSync(path.join(here, name)));
   }
+  const pro = path.join(here, "pro");
+  if (existsSync(pro)) for (const name of readdirSync(pro).sort()) if (isProFile(name)) out.set(`/pro/${name}`, readFileSync(path.join(pro, name)));
   const shared = sharedDir(here);
   const queue = [...out].filter(([p]) => p.endsWith(".js")).map(([p, b]) => [p, b.toString("utf8")]);
   while (queue.length) {

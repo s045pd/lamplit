@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Reading Room: a vaulted library hall after dark. Rain runs down tall
 // arched windows in front of a painted night city, green banker's lamps glow
 // along three long oak tables, and thousands of book spines climb towards a

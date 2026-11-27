@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // serve.mjs - Lamplit's live rooms and the page on your own machine.
 // Node.js 22 or later, no dependencies.
 //
@@ -12,7 +12,8 @@
 // It answers the same routes as worker.mjs with the same room logic (hub.js),
 // so what works here works on Cloudflare. Rooms live in memory and end when
 // the process stops. The same optional settings come from the environment:
-// TICKET_SECRET, ALLOWED_ORIGINS, DAILY_CAP, TICKET_URL and SIGNIN_URL.
+// TICKET_SECRET, ALLOWED_ORIGINS, DAILY_CAP, TICKET_URL, SIGNIN_URL and, in
+// the commercial edition, ADMIN_TOKEN (the owner's dashboard at /host).
 // A small RFC 6455 WebSocket server is included below, so nothing has to be
 // installed.
 
@@ -38,9 +39,15 @@ import {
   originOf,
   SECURITY_HEADERS,
   PAGE_HEADERS,
+  matchRoute,
+  runRoute,
+  routeHeaders,
+  plugPage,
+  plugReport,
 } from "./hub.js";
+import PLUGINS from "./plugins.server.mjs";
 import { LIMITS, ERRORS, SEATS, PROTOCOL, parseRoom, validKind, privateCode } from "./protocol.js";
-import { TYPES, isPageFile, sharedDir, siteFiles, guessVendor } from "./pack.mjs";
+import { TYPES, isPageFile, isProFile, sharedDir, siteFiles, guessVendor } from "./pack.mjs";
 import { pageFor } from "./pages.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -70,6 +77,8 @@ const lobby = new Lobby();
 const rooms = new Map(); // id -> { hub, socks: Map<sock, info>, timer, wakeAt }
 const quota = { day: -1, used: 0 };
 const quotaUsed = () => (quota.day === utcDay(Date.now()) ? quota.used : 0);
+// Server plugins' small storage (plugins.server.mjs): hall-wide here, one more per room. In memory, like the rooms.
+const hallPlug = { map: new Map(), save() {} };
 
 function openRoom(id, kind, isPrivate) {
   const r = { socks: new Map(), timer: null, wakeAt: Infinity, hub: null };
@@ -79,7 +88,10 @@ function openRoom(id, kind, isPrivate) {
     cap: SEATS[kind],
     isPrivate,
     saved: isPrivate ? { openUntil: Date.now() + LIMITS.privateIdleMs } : null,
+    plugins: PLUGINS,
     transport: {
+      plug: { map: new Map(), save() {} },
+      env,
       send: (sock, text) => sock.sendText(text),
       close: (sock, code, why) => sock.close(code, why),
       conns: () => [...r.socks].map(([conn, info]) => ({ conn, info, last: conn.last })),
@@ -102,7 +114,10 @@ function openRoom(id, kind, isPrivate) {
       },
       now: () => Date.now(),
       fresh: secureFresh,
-      report: (summary) => lobby.report(summary, Date.now()),
+      report: (summary) => {
+        plugReport(PLUGINS, summary, { plug: hallPlug, env, now: Date.now() });
+        lobby.report(summary, Date.now());
+      },
       sat: () => {
         const day = utcDay(Date.now());
         if (quota.day !== day) Object.assign(quota, { day, used: 0 });
@@ -165,8 +180,29 @@ function staticFile(urlPath) {
   const rest = clean.startsWith("/demos/_shared/") ? clean.slice(14) : clean.startsWith("/_shared/") ? clean.slice(8) : null;
   if (rest != null) return /\.(js|svg|css)$/.test(rest) ? path.join(shared, ...rest.split("/").filter(Boolean)) : null;
   const name = clean.slice(1);
+  if (/^pro\/[^/]+$/.test(name)) return isProFile(name.slice(4)) ? path.join(here, "pro", name.slice(4)) : null;
   if (name.includes("/") || !isPageFile(name) || name === "mode.js") return null;
   return path.join(here, name);
+}
+
+/** A server plugin's route, run here with its storage. True when it answered. */
+async function plugged(req, res, url, cors = {}) {
+  const found = PLUGINS.length ? matchRoute(PLUGINS, req.method, url.pathname) : null;
+  if (!found) return false;
+  if (limited(req.socket.remoteAddress)) return failure(res, "rate", 429, { "retry-after": "60", ...cors }), true;
+  const body = req.method === "GET" || req.method === "HEAD" ? "" : await readBody(req, 4096);
+  if (body == null) return failure(res, "bad", 413, cors), true;
+  const where = { plug: hallPlug, env, now: Date.now(), lobby: () => ({ ...lobby.view(Date.now()), all: lobby.all(Date.now()) }) };
+  if (found.route.scope === "room") {
+    const room = parseRoom(url.searchParams.get("room"));
+    const r = room && rooms.get(room.id);
+    if (!r) return failure(res, room ? "closed" : "bad", room ? 404 : 400, cors), true;
+    Object.assign(where, { plug: r.hub.plug, hub: r.hub });
+  }
+  const out = await runRoute(found, { method: req.method, url: url.href, headers: routeHeaders((name) => req.headers[name]), body }, where);
+  res.writeHead(out.status, { ...SECURITY_HEADERS, ...out.headers, ...cors });
+  res.end(out.body);
+  return true;
 }
 
 async function route(req, res) {
@@ -181,6 +217,7 @@ async function route(req, res) {
       res.writeHead(204, { ...cors, "access-control-allow-methods": "GET, POST", "access-control-allow-headers": "content-type", "access-control-max-age": "600" });
       return res.end();
     }
+    if (await plugged(req, res, url, cors)) return;
     if (p === "/api/health") return send(res, 200, { ok: true, app: "lamplit", version: "local", protocol: PROTOCOL }, undefined, cors);
     if (p === "/api/lobby") return send(res, 200, lobby.view(Date.now()), undefined, { ...cors, "cache-control": "public, max-age=5" });
     if (p === "/api/seat") {
@@ -212,6 +249,7 @@ async function route(req, res) {
   }
   if (p === "/mode.js")
     return send(res, 200, modeSource({ rooms: "", ticket: env.TICKET_URL || null, signin: env.SIGNIN_URL || null }), TYPES[".js"]);
+  if (await plugged(req, res, url)) return;
   if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "Method not allowed\n", TYPES[".txt"], { allow: "GET, HEAD" });
   if (p === "/timer") {
     res.writeHead(301, { location: "/timer/" });
@@ -221,14 +259,16 @@ async function route(req, res) {
   if (page) {
     const type = page.type ?? TYPES[".html"];
     const html = type.startsWith("text/html") ? { "content-security-policy": pageCsp(), ...PAGE_HEADERS } : {};
+    if (type.startsWith("text/html")) page.body = plugPage(PLUGINS, page.body, { kind: "timer", url, env });
     return send(res, page.status ?? 200, page.body, type, { "cache-control": "no-cache", ...html, ...(page.headers ?? {}) });
   }
   if (vendor.has(p)) return send(res, 200, vendor.get(p), TYPES[path.extname(p)] ?? "application/octet-stream", { "cache-control": "max-age=3600" });
   const file = staticFile(p);
   if (!file || !existsSync(file) || !statSync(file).isFile()) return send(res, 404, "Not found\n", TYPES[".txt"]);
-  const bytes = readFileSync(file);
+  let bytes = readFileSync(file);
   if (file.endsWith(".html")) {
     const host = req.headers.host ?? `${hostname}:${port}`;
+    if (PLUGINS.length) bytes = Buffer.from(plugPage(PLUGINS, bytes.toString("utf8"), { kind: "index", url, env }));
     const csp = pageCsp({ hashes: await scriptHashes(bytes.toString("utf8")), connect: [`ws://${host}`, `wss://${host}`, originOf(env.TICKET_URL)] });
     return send(res, 200, req.method === "HEAD" ? "" : bytes, TYPES[".html"], { "cache-control": "no-cache", "content-security-policy": csp, ...PAGE_HEADERS });
   }
@@ -435,5 +475,7 @@ server.listen(port, hostname, () => {
   } else console.log("  Add --host 0.0.0.0 to let phones on your Wi-Fi join.");
   if (!vendor.size) console.log("  Without three.js the rooms cannot draw: see --vendor.");
   if (env.TICKET_SECRET) console.log("  TICKET_SECRET is set: sitting down needs a signed ticket.");
+  if (env.ADMIN_TOKEN && PLUGINS.some((p) => p.id === "host"))
+    console.log(env.ADMIN_TOKEN.length >= 16 ? "  ADMIN_TOKEN is set: the owner's dashboard is at /host." : "  ADMIN_TOKEN is under 16 characters: no dashboard.");
   console.log("Stop with Ctrl+C. Rooms end when the server stops.");
 });

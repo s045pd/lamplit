@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // net.js - the page's live client: the lobby, finding a desk, and one
 // WebSocket into a room that pings, reconnects on its own with backoff and
 // gets your desk back with the rejoin token. The room server is worker.mjs on
@@ -20,6 +20,8 @@
 // sitter refused a desk stays connected, looking in) and "status" ("idle":
 // nothing open, also after leave(); "connecting"; "open"; "reconnecting";
 // "closed": the room ended it, closed or taken over from another tab).
+// "x" ({ p, d, from }) is a server plugin's message for the page's plugin
+// `p` (plugin-host.js); live.plugin(p, d) sends one the other way.
 // People carry `me: true` on your own figure. Nothing here sends `away` on
 // its own; the page decides when (for example after the tab is hidden a while).
 
@@ -56,7 +58,7 @@ export function createLive(live, opts = {}) {
   let state = "idle";
   let you = null;
   let token = null;
-  let target = null; // { room, watch, profile, seat }
+  let target = null; // { room, watch, profile, seat, hello }
   let tries = 0;
   let retry = null;
   let beat = null;
@@ -176,7 +178,7 @@ export function createLive(live, opts = {}) {
         tries = 0;
         // Back after a drop (or in a new room): say where your timer is.
         if (you && lastState) sendRaw({ t: "state", ...lastState });
-        emit("room", { now: m.now, you, kind: m.kind, cap: m.cap, people: people() });
+        emit("room", { now: m.now, you, kind: m.kind, cap: m.cap, people: people(), x: m.x ?? null });
         return;
       case "join":
         roster.set(m.person.id, m.person);
@@ -195,9 +197,11 @@ export function createLive(live, opts = {}) {
         return emit("done", { id: m.id, minutes: m.minutes, me: m.id === you });
       case "cheer":
         return emit("cheer", { from: m.from, to: m.to, kind: m.kind });
+      case "x":
+        return emit("x", { p: m.p, d: m.d, from: m.from ?? null });
       case "err":
         if (m.code === "ticket") ticketCache = null;
-        if (m.code === "closed") {
+        if (m.code === "closed" || m.code === "removed") {
           // The room closed, or you sat down in another tab: stay put.
           ended = true;
           keep(target.room, null);
@@ -232,6 +236,7 @@ export function createLive(live, opts = {}) {
         const hi = { t: "hi", profile: t.profile ?? {} };
         if (Number.isInteger(t.seat)) hi.seat = t.seat;
         if (token) hi.token = token;
+        if (t.hello) hi.x = t.hello;
         sendRaw(hi);
       }
       clearInterval(beat);
@@ -282,10 +287,10 @@ export function createLive(live, opts = {}) {
       (await getJSON(`${origin}/api/private`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind }) })).room,
     ticket,
     /** Open a room: watch only, or sit down with a profile (and a desk you would like). */
-    connect(room, { watch = false, profile = {}, seat } = {}) {
+    connect(room, { watch = false, profile = {}, seat, hello } = {}) {
       if (ws && target && target.room !== room) sendRaw({ t: "bye" });
       shut();
-      target = { room, watch, profile, seat };
+      target = { room, watch, profile, seat, hello };
       token = watch ? null : load(room);
       ended = false;
       tries = 0;
@@ -305,6 +310,8 @@ export function createLive(live, opts = {}) {
     done: (minutes) => sendSeated({ t: "done", minutes }),
     cheer: (to, kind) => sendSeated({ t: "cheer", to, kind }),
     move: (seat) => sendSeated({ t: "seat", seat }),
+    /** A message for a server plugin (plugins.server.mjs); watchers may send these too. */
+    plugin: (p, d) => sendRaw({ t: "x", p, d }),
     /** Leave the room now: the desk is free at once, the rejoin token is forgotten, status "idle". */
     leave() {
       if (target) keep(target.room, null);

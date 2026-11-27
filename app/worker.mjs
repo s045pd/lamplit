@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // worker.mjs - Lamplit's live rooms on Cloudflare Workers (the free plan works).
 //
 //   GET  /api/health                  { ok, app: "lamplit", version }
@@ -8,6 +8,7 @@
 //   GET  /api/live?room=<id>[&watch=1][&ticket=...]   WebSocket into that room
 //   GET  /mode.js                     tells the page it is live
 //   the timer pages (pages.mjs), then the page's own files (Workers Static Assets)
+//   plus whatever routes the server plugins add (plugins.server.mjs; none by default)
 //
 // serve.mjs answers the same routes on your own machine. Deploy with
 // `node deploy.mjs` (no dependencies) or `npx wrangler deploy` (wrangler.jsonc).
@@ -47,7 +48,13 @@ import {
   originOf,
   SECURITY_HEADERS,
   PAGE_HEADERS,
+  matchRoute,
+  runRoute,
+  routeHeaders,
+  plugPage,
+  plugReport,
 } from "./hub.js";
+import PLUGINS from "./plugins.server.mjs";
 import { LIMITS, ERRORS, SEATS, PROTOCOL, parseRoom, validKind, privateCode } from "./protocol.js";
 import { validCountry } from "./names.js";
 import { pageFor } from "./pages.mjs";
@@ -80,6 +87,44 @@ const attachment = (ws) => {
   }
 };
 
+// ------------------------------------------------------------ plugins
+/** A Durable Object's small storage for plugins: one value, written through. */
+function plugOf(ctx) {
+  const plug = { map: new Map(), save: () => ctx.storage.put("plug", [...plug.map]).catch(() => {}) };
+  return plug;
+}
+const loadPlug = async (ctx, plug) => {
+  if (PLUGINS.length) for (const [k, v] of (await ctx.storage.get("plug")) ?? []) plug.map.set(k, v);
+};
+
+/** Inside a Durable Object: run the plugin route the front door forwarded. */
+async function plugAnswer(request, where) {
+  const plugin = PLUGINS[Number(request.headers.get("x-lamplit-plugin"))];
+  const route = plugin?.routes?.[Number(request.headers.get("x-lamplit-route"))];
+  if (!route) return json({ status: 404, headers: {}, body: "" });
+  return json(await runRoute({ plugin, route }, await request.json(), where));
+}
+
+/** The front door: a plugin's route runs where its storage lives, the lobby or one room. */
+async function plugged(request, env, url, cors = {}) {
+  const found = PLUGINS.length ? matchRoute(PLUGINS, request.method, url.pathname) : null;
+  if (!found) return null;
+  if (await limited(request, env)) return failure("rate", 429, { "retry-after": "60", ...cors });
+  const body = request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
+  if (body.length > 4096) return failure("bad", 413, cors);
+  const headers = { "x-lamplit-plugin": String(PLUGINS.indexOf(found.plugin)), "x-lamplit-route": String(found.index) };
+  let stub = env.LOBBY && named(env.LOBBY, "lobby");
+  if (found.route.scope === "room") {
+    const room = parseRoom(url.searchParams.get("room"));
+    if (!room) return failure("bad", 400, cors, "There is no room with that name.");
+    headers["x-lamplit-room"] = room.id;
+    stub = named(env.ROOMS, room.id);
+  }
+  const call = { method: request.method, url: request.url, headers: routeHeaders((name) => request.headers.get(name)), body };
+  const out = await stub.fetch(inside("/plugin"), { method: "POST", headers, body: JSON.stringify(call) }).then((r) => r.json());
+  return new Response(out.body || null, { status: out.status, headers: { ...SECURITY_HEADERS, ...out.headers, ...cors } });
+}
+
 // ------------------------------------------------------------ the rooms
 /** One room. Its people live on their sockets' attachments, so a quiet room hibernates. */
 export class StudyRoom extends DurableObject {
@@ -88,10 +133,12 @@ export class StudyRoom extends DurableObject {
     this.hub = null;
     this.meta = null;
     this.alarms = Promise.resolve();
+    this.plug = plugOf(ctx);
     // The page pings every 30 s; the runtime answers without waking the room.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
       this.meta = (await ctx.storage.get("room")) ?? null;
+      await loadPlug(ctx, this.plug);
     });
   }
 
@@ -105,7 +152,10 @@ export class StudyRoom extends DurableObject {
       cap: m.cap,
       isPrivate: m.private,
       saved: m,
+      plugins: PLUGINS,
       transport: {
+        plug: this.plug,
+        env,
         send: (ws, text) => {
           try {
             ws.send(text);
@@ -141,6 +191,7 @@ export class StudyRoom extends DurableObject {
         wipe: () => {
           this.hub = null;
           this.meta = null;
+          this.plug.map.clear();
           return ctx.storage.deleteAll();
         },
         wake: (at) => this.wakeBy(at),
@@ -173,6 +224,11 @@ export class StudyRoom extends DurableObject {
     const url = new URL(request.url);
     const room = parseRoom(request.headers.get("x-lamplit-room"));
     if (!room) return new Response("No such room", { status: 400 });
+    if (url.pathname === "/plugin") {
+      const hub = this.room();
+      if (!hub) return json({ status: 404, headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify({ error: "closed", message: ERRORS.closed }) });
+      return plugAnswer(request, { plug: this.plug, env: this.env, now: Date.now(), hub });
+    }
     if (url.pathname === "/init") {
       // A new private room (POST /api/private picked the code).
       const kind = validKind(request.headers.get("x-lamplit-kind"));
@@ -230,8 +286,10 @@ export class Lobby extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.saving = false;
+    this.plug = plugOf(ctx); // the hall-wide storage of server plugins
     ctx.blockConcurrencyWhile(async () => {
       this.book = new LobbyBook({ saved: await ctx.storage.get("lobby"), now: Date.now() });
+      await loadPlug(ctx, this.plug);
     });
   }
 
@@ -239,7 +297,9 @@ export class Lobby extends DurableObject {
     const url = new URL(request.url);
     const now = Date.now();
     if (url.pathname === "/report") {
-      if (this.book.report(await request.json().catch(() => null), now) && !this.saving) {
+      const r = await request.json().catch(() => null);
+      if (PLUGINS.length) plugReport(PLUGINS, r, { plug: this.plug, env: this.env, now });
+      if (this.book.report(r, now) && !this.saving) {
         // Keep a copy so a restarted lobby knows the rooms at once; at most every 5 s.
         this.saving = true;
         await this.ctx.storage.setAlarm(now + 5000);
@@ -247,6 +307,8 @@ export class Lobby extends DurableObject {
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/seat") return json({ room: this.book.seat(url.searchParams.get("kind"), now) });
+    if (url.pathname === "/plugin")
+      return plugAnswer(request, { plug: this.plug, env: this.env, now, lobby: () => ({ ...this.book.view(now), all: this.book.all(now) }) });
     return json(this.book.view(now));
   }
 
@@ -378,6 +440,7 @@ function timerPage(request, url) {
   if (!hit || Date.now() - hit.at > 3600_000) {
     const out = pageFor(url.pathname, { origin: url.origin, base: "/" });
     if (!out) return null;
+    if (PLUGINS.length && (out.type ?? "text/html").startsWith("text/html")) out.body = plugPage(PLUGINS, out.body, { kind: "timer", url, env: {} });
     if (pageMemo.size > 500) pageMemo.clear();
     hit = { at: Date.now(), out };
     pageMemo.set(key, hit);
@@ -394,7 +457,7 @@ function timerPage(request, url) {
 async function indexPage(request, env, url) {
   const res = await env.ASSETS.fetch(new Request(new URL("/", url), { headers: request.headers }));
   if (res.status !== 200) return res;
-  const html = await res.text();
+  const html = plugPage(PLUGINS, await res.text(), { kind: "index", url, env });
   const headers = new Headers(res.headers);
   const connect = [url.origin.replace(/^http/, "ws"), originOf(env.TICKET_URL)];
   headers.set("content-security-policy", pageCsp({ hashes: await scriptHashes(html), connect }));
@@ -417,7 +480,7 @@ const worker = {
           status: 204,
           headers: { ...cors, "access-control-allow-methods": "GET, POST", "access-control-allow-headers": "content-type", "access-control-max-age": "600" },
         });
-      return api(request, env, ctx, url, cors);
+      return (await plugged(request, env, url, cors)) ?? api(request, env, ctx, url, cors);
     }
     if (path === "/mode.js") {
       const live = { rooms: env.ASSETS ? "" : url.origin, ticket: env.TICKET_URL || null, signin: env.SIGNIN_URL || null };
@@ -425,6 +488,8 @@ const worker = {
         headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS },
       });
     }
+    const extra = await plugged(request, env, url);
+    if (extra) return extra;
     if (!env.ASSETS)
       return new Response("Lamplit rooms. The study hall page is hosted elsewhere and connects here.\n", {
         status: 404,

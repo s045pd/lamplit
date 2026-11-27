@@ -1,4 +1,4 @@
-/*! Lamplit 1.1.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.2.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The Glasshouse: a café in an old iron-and-glass conservatory on a rainy
 // morning. Rain runs down the curved roof, beads sit and slide on the side
 // panes, soft daylight falls on marble tables, bentwood chairs and a crowd of
