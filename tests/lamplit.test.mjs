@@ -1,4 +1,4 @@
-/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit's core, tested where it lives: the wall-time timer, the name
 // filter, the looks and the wire protocol, one study room (hub.js) on a fake
 // clock, the lobby, and the seat tickets a site signs. No network, nothing to

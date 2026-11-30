@@ -1,4 +1,4 @@
-/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // hub.js - the room server's logic, shared by the Cloudflare Worker
 // (worker.mjs) and the Node host (serve.mjs): one Hub per room, the Lobby
 // that knows which rooms have free desks, room tickets, origin checks and the

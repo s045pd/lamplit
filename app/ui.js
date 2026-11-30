@@ -1,4 +1,4 @@
-/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit's overlays, drawn as paper cards on the room: the hall card (choose
 // a room, take a seat or just watch), the desk card (your name, your figure,
 // what you are working on, your timer), the timer while you study, the dock,

@@ -1,4 +1,4 @@
-/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // Lamplit: boot, the frame loop and the visit. It loads a room and the people
 // in it (simulated on the sample build, real on a live host), runs the camera,
 // the focus timer, the sound and the overlays (ui.js), and a seat in VR.
@@ -539,6 +539,12 @@ async function boot() {
   // config.js before anything is drawn and are set up once the room stands.
   const plug = createPlugins(PLUGINS, { config: CONFIG, params, mode: LIVE ? "live" : "sample", capture: captureMode, live: LIVE, store });
   plug.configure();
+  // Ask for the first room and the live client now, beside the figures'
+  // module, instead of one after another as each is needed: on a slow
+  // connection every round trip saved is most of a second.
+  const firstRoom = ROOM_MODULES[params.get("room")] ? params.get("room") : CONFIG.rooms[0].id;
+  ROOM_MODULES[firstRoom]().catch(() => {});
+  if (LIVE) import("./net.js").catch(() => {});
   let renderer;
   try {
     renderer = createRenderer(canvas);
@@ -694,7 +700,7 @@ async function boot() {
     if (!captureMode) {
       app.swapping = true;
       shade.hot = SHADOW_HOT;
-      await Promise.race([renderer.compileAsync(scene, camera), new Promise((r) => setTimeout(r, 8000))]).catch(() => {});
+      await Promise.race([post.compile(scene, camera), new Promise((r) => setTimeout(r, 8000))]).catch(() => {});
       app.swapping = false;
       scaler.settle();
     }

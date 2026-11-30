@@ -1,4 +1,4 @@
-/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // plugin-host.js - how optional features join the page without the core
 // knowing them. plugins.js lists the plugins (an empty list is a complete,
 // working hall); main.js tells this host what happens; the host hands every

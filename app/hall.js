@@ -1,4 +1,4 @@
-/*! Lamplit 1.4.0 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
+/*! Lamplit 1.4.1 | SkillBay Agent Skill | https://skillbay.dev/skills/study-with-me-rooms-3d | AGPL-3.0 License */
 // The render kit every room is drawn with: the renderer, the post chain
 // (multisampled scene, bloom on the lamps, one finishing pass that tone maps,
 // encodes and adds the vignette and grain), the environment helper rooms use
@@ -464,6 +464,24 @@ export function createPost(renderer, quality, soft = false) {
     },
     /** Milliseconds the graphics card spent on a recent frame, or null. */
     gpuTime: () => timer.take(),
+    /**
+     * Compile a scene's programs for the buffer the scene pass draws into,
+     * without blocking where the browser compiles in parallel. That buffer
+     * is linear and not tone-mapped, and both are part of a program, so
+     * compiling for the screen built a version of every material that no
+     * frame draws, and the first frame then built the real ones all at once
+     * with the page frozen (an M3 Pro: 43 programs and a 165-234 ms first
+     * frame for the Reading Room, against 23 and 15-19 ms this way).
+     */
+    compile(scene, camera) {
+      const before = renderer.getRenderTarget();
+      renderer.setRenderTarget(composer.renderTarget1);
+      try {
+        return renderer.compileAsync(scene, camera);
+      } finally {
+        renderer.setRenderTarget(before);
+      }
+    },
   };
 }
 
